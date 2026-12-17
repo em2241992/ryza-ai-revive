@@ -52,6 +52,7 @@ Thumbs.db
 
 # scratch (agent working files, never shipped)
 temp/
+.local_models/
 
 # Maintainer-only notes and extracted dumps (kept locally, not in the public tree).
 docs/AUDIT.md

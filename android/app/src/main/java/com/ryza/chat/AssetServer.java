@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 public final class AssetServer extends Thread {
     private final AssetManager assets;
     private final int port;
+    private final LocalLlmBridge localLlm;
     private volatile boolean running = true;
     private ServerSocket server;
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -58,8 +59,13 @@ public final class AssetServer extends Thread {
     }
 
     public AssetServer(AssetManager assets, int port) {
+        this(assets, port, null);
+    }
+
+    public AssetServer(AssetManager assets, int port, LocalLlmBridge localLlm) {
         this.assets = assets;
         this.port = port;
+        this.localLlm = localLlm;
         setName("asset-http");
         setDaemon(true);
     }
@@ -99,6 +105,10 @@ public final class AssetServer extends Thread {
                 return;
             }
             String rawUrl = parts[1];
+            if (rawUrl.startsWith("/_local_llm")) {
+                handleLocalLlm(method, rawUrl, hs, in, out);
+                return;
+            }
             if ("POST".equals(method) && rawUrl.startsWith("/_proxy")) {
                 proxy(rawUrl, hs, in, out);
                 return;
@@ -131,7 +141,7 @@ public final class AssetServer extends Thread {
     }
 
     private static class Headers {
-        int contentLength = 0;
+        long contentLength = 0;
         String contentType = "application/json";
         String authorization = null;
         String apiKey = null;
@@ -150,13 +160,43 @@ public final class AssetServer extends Thread {
             if (c < 0) continue;
             String k = l.substring(0, c).trim().toLowerCase(Locale.US);
             String v = l.substring(c + 1).trim();
-            if ("content-length".equals(k)) { try { h.contentLength = Integer.parseInt(v); } catch (NumberFormatException ignored) {} }
+            if ("content-length".equals(k)) { try { h.contentLength = Long.parseLong(v); } catch (NumberFormatException ignored) {} }
             else if ("content-type".equals(k)) h.contentType = v;
             else if ("authorization".equals(k)) h.authorization = v;
             else if ("api-key".equals(k)) h.apiKey = v;
             else if ("model".equals(k)) h.model = v;
         }
         return h;
+    }
+
+    private void handleLocalLlm(String method, String rawUrl, Headers hs, InputStream in, OutputStream out) throws IOException {
+        if (localLlm == null) {
+            write(out, 503, "application/json", "{\"error\":{\"message\":\"LocalLlmBridge not attached\"}}");
+            return;
+        }
+        String path = rawUrl.split("\\?")[0];
+        if ("POST".equals(method) && "/_local_llm/upload".equals(path)) {
+            LocalLlmBridge.HttpReply reply = localLlm.handleUploadStream(rawUrl, hs.contentLength, in);
+            writeBytes(out, reply.status, reply.contentType, reply.body, "");
+            return;
+        }
+        byte[] body = new byte[0];
+        if ("POST".equals(method) && hs.contentLength > 0) {
+            int len = (int) Math.min(hs.contentLength, 16L * 1024 * 1024);
+            body = new byte[len];
+            int off = 0;
+            while (off < body.length) {
+                int n = in.read(body, off, body.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+        }
+        if ("POST".equals(method) && "/_local_llm/chat/completions".equals(path)) {
+            localLlm.handleChatHttp(body, out);
+            return;
+        }
+        LocalLlmBridge.HttpReply reply = localLlm.handleHttp(method, path, body);
+        writeBytes(out, reply.status, reply.contentType, reply.body, "");
     }
 
     /** POST /_proxy?u=https%3A%2F%2F... — body + auth headers forwarded. */
@@ -173,7 +213,7 @@ public final class AssetServer extends Thread {
         }
         byte[] body = new byte[0];
         if (hs.contentLength > 0) {
-            body = new byte[hs.contentLength];
+            body = new byte[(int) Math.min(hs.contentLength, 32L * 1024 * 1024)];
             int off = 0;
             while (off < body.length) {
                 int n = in.read(body, off, body.length - off);

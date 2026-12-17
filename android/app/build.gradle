@@ -27,6 +27,24 @@ android {
     }
 }
 
+/* Optional on-device NPU / LiteRT-LM / Qualcomm QNN & GenieX SDK dependencies
+   for Gradle builds (pass -PenableOnDeviceNpu=true and optionally -PenableGenieX=true).
+   Default stays dependency-free so scripts/build_apk.ps1 works without Gradle. */
+def enableOnDeviceNpu = project.findProperty("enableOnDeviceNpu")?.toString()?.toBoolean() ?: false
+def enableGenieX = project.findProperty("enableGenieX")?.toString()?.toBoolean() ?: false
+
+dependencies {
+    if (enableOnDeviceNpu) {
+        implementation "com.google.ai.edge.litertlm:litertlm-android:latest.release"
+        implementation "com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.0"
+        implementation "com.qualcomm.qti:qnn-runtime:2.34.0"
+        implementation "com.qualcomm.qti:qnn-litert-delegate:2.34.0"
+    }
+    if (enableGenieX) {
+        implementation "com.qualcomm.qti:geniex-android:latest.release"
+    }
+}
+
 /* Plain Activity + framework WebView — deliberately NO androidx, so the APK
    can also be built without Gradle at all: scripts/build_apk.ps1 drives
    aapt2 / javac / d8 / zipalign / apksigner directly. */

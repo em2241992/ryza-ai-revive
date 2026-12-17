@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
@@ -29,8 +30,11 @@ public class MainActivity extends Activity {
     private static final int REQ_RECORD_AUDIO = 9002;
     /** startActivityForResult() code for the <input type=file> picker. */
     private static final int REQ_PICK_FILE = 9003;
+    /** startActivityForResult() code for picking a local .litertlm / model file. */
+    private static final int REQ_PICK_MODEL = 9004;
 
     private AssetServer server;
+    private LocalLlmBridge localLlm;
     private WebView web;
     /** Set while a page getUserMedia(audio) request waits on the runtime prompt. */
     private PermissionRequest pendingAudioRequest;
@@ -43,14 +47,17 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        server = new AssetServer(getAssets(), 8765);
+        localLlm = new LocalLlmBridge(this, this::launchModelPicker);
+        server = new AssetServer(getAssets(), 8765, localLlm);
         server.start();
 
         web = new WebView(this);
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
         /* Content access stays ON: the outfit importer is an <input type=file>
@@ -117,6 +124,7 @@ public class MainActivity extends Activity {
 
         // Alarm scheduler bridge (see RyzaAlarm for the documented JS contract).
         RyzaAlarm.attach(this, web);
+        web.addJavascriptInterface(localLlm, "RyzaLocalLlm");
 
         web.loadUrl("http://127.0.0.1:8765/");
     }
@@ -188,8 +196,45 @@ public class MainActivity extends Activity {
         return out.toArray(new String[0]);
     }
 
+    private void launchModelPicker() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                startActivityForResult(intent, REQ_PICK_MODEL);
+            } catch (ActivityNotFoundException ignored) {}
+        });
+    }
+
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
+        if (code == REQ_PICK_MODEL) {
+            final Uri uri = (result == RESULT_OK && data != null) ? data.getData() : null;
+            if (uri != null && localLlm != null) {
+                new Thread(() -> {
+                    try {
+                        String path = localLlm.importModelFromUri(uri, (pct, copied, total, name) -> {
+                            if (web != null) {
+                                String pJs = "window.__ryzaOnModelImportProgress && window.__ryzaOnModelImportProgress("
+                                    + pct + ", " + copied + ", " + total + ", " + org.json.JSONObject.quote(name) + ")";
+                                web.post(() -> web.evaluateJavascript(pJs, null));
+                            }
+                        });
+                        if (web != null) {
+                            String js = "window.__ryzaOnModelPicked && window.__ryzaOnModelPicked(" + org.json.JSONObject.quote(path) + ")";
+                            web.post(() -> web.evaluateJavascript(js, null));
+                        }
+                    } catch (Exception e) {
+                        if (web != null) {
+                            String errJs = "window.__ryzaOnModelPicked && window.__ryzaOnModelPicked(null, " + org.json.JSONObject.quote(String.valueOf(e.getMessage())) + ")";
+                            web.post(() -> web.evaluateJavascript(errJs, null));
+                        }
+                    }
+                }).start();
+            }
+            return;
+        }
         if (code == REQ_PICK_FILE) {
             ValueCallback<Uri[]> callback = pendingFileChooser;
             pendingFileChooser = null;
@@ -237,8 +282,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (localLlm != null) localLlm.onTrimMemory(level);
+    }
+
+    @Override
     protected void onDestroy() {
         RyzaAlarm.detach();
+        if (localLlm != null) localLlm.close();
         if (server != null) server.stopServer();
         if (web != null) web.destroy();
         super.onDestroy();

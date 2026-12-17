@@ -168,7 +168,6 @@
           if (!document.hidden) App._tickTime();
         });
         App.updateHud();
-        App.renderWorld();
         if (App._memNotice === 'recovered') App.toast(I18n.t('memory.recovered'));
         else if (App._memNotice === 'corrupt') App.toast(I18n.t('memory.corrupt'), true);
         /* The Android shell can schedule alarms in the system: they survive the
@@ -183,17 +182,9 @@
         };
         if (window.RyzaAlarm && Alarm.setNative) Alarm.setNative(window.RyzaAlarm);
         Alarm.load();
-        Alarm.render(document.getElementById('alarm-list'), App.playFile);
         Alarm.start(App._onAlarm);
-        Quests.render(document.getElementById('quest-list'), {});
-        Daily.render(document.getElementById('daily-body'));
-        App.renderSkins();
-        App.buildSettings();
-        App.buildCharaForm();
-        App.renderMemory();
         /* Official groups open on day 0 / 3 / 5 since first launch. */
         if (window.Daily && Daily.dayIndex) Welcome.bumpDay(Daily.dayIndex());
-        Welcome.render(document.getElementById('welcome-body'));
         if (window.Fx) Fx.init();
         App._fitUi();
         window.addEventListener('resize', function () {
@@ -456,6 +447,12 @@
         }
         App._syncBargeIn();
       }
+      if (window.Api && typeof Api.onWarmupState === 'function') {
+        Api.onWarmupState(function () { App._syncEngineBadge(); });
+      }
+      if (window.Api && typeof Api.onMetrics === 'function') {
+        Api.onMetrics(function () { App._syncEngineBadge(); });
+      }
       App._setupMic();
     },
 
@@ -472,6 +469,20 @@
       if (firstEntry) {
         App._showDisclosure();
         App._dailyNudge();
+        if (window.Api && typeof Api.syncNativePrefs === 'function') {
+          Api.syncNativePrefs();
+        }
+        var llm = Config.section('llm') || {};
+        var shouldWarm = Config.llmReady() && (
+          llm.warmupOnBoot === 'on' ||
+          (llm.warmupOnBoot !== 'off' && window.Providers &&
+           typeof Providers.isLocalLlm === 'function' && Providers.isLocalLlm(llm.provider))
+        );
+        if (shouldWarm && window.Api && typeof Api.warmupLlm === 'function') {
+          setTimeout(function () {
+            Api.warmupLlm().catch(function () {});
+          }, 450);
+        }
       }
       if (fromOnboard) return;
       App.greet();
@@ -722,6 +733,11 @@
       if (logHead) logHead.onclick = function () {
         document.getElementById('sheet-mode').classList.toggle('hidden');
       };
+      var engBadge = document.getElementById('log-engine-badge');
+      if (engBadge) engBadge.onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        App._openEngineSheet();
+      };
       ['hud-stamina', 'hud-money', 'hud-level'].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.onclick = function () { App.renderStatus(); document.getElementById('sheet-status').classList.remove('hidden'); };
@@ -880,10 +896,15 @@
       return !!(v && v.classList.contains('active'));
     },
 
+    _built: {},
+
     showView: function (name) {
       document.querySelectorAll('.view').forEach(function (v) {
         v.classList.toggle('active', v.id === 'view-' + name);
       });
+      if (window.Avatar && typeof Avatar.setPaused === 'function') {
+        Avatar.setPaused(name !== 'talk');
+      }
       document.getElementById('sheet-mode').classList.add('hidden');
       document.getElementById('sheet-inv').classList.add('hidden');
       document.getElementById('sheet-status').classList.add('hidden');
@@ -891,6 +912,8 @@
       if (npcSheet) npcSheet.classList.add('hidden');
       var langSheet = document.getElementById('sheet-lang');
       if (langSheet) langSheet.classList.add('hidden');
+      var engSheet = document.getElementById('sheet-engine');
+      if (engSheet) engSheet.classList.add('hidden');
       if (name === 'world') {
         Welcome.milestone('map');   /* local milestone: the official board has no map mission */
         Sound.setRoute('world');
@@ -901,9 +924,23 @@
       if (name === 'memory') App.renderMemory();
       if (name === 'skin') { Welcome.milestone('skin'); App.renderSkins(); }
       if (name === 'welcome') Welcome.render(document.getElementById('welcome-body'));
-      if (name === 'alarm') Welcome.milestone('alarm');
+      if (name === 'alarm') {
+        Welcome.milestone('alarm');
+        if (!App._built.alarm) {
+          App._built.alarm = true;
+          Alarm.render(document.getElementById('alarm-list'), App.playFile);
+        }
+      }
       if (name === 'quest') Quests.render(document.getElementById('quest-list'), {});
       if (name === 'daily') Daily.render(document.getElementById('daily-body'));
+      if (name === 'settings' && !App._built.settings) {
+        App._built.settings = true;
+        App.buildSettings();
+      }
+      if (name === 'chara' && !App._built.chara) {
+        App._built.chara = true;
+        App.buildCharaForm();
+      }
     },
 
     _syncOpenViews: function () {
@@ -985,8 +1022,208 @@
       if (ln) ln.textContent = I18n.tc('chara.ryza', 'ライザ');
       var ls = document.getElementById('log-sub');
       if (ls) ls.textContent = I18n.t('mode.sub.' + st.mode) || I18n.t('mode.' + st.mode) || st.mode;
+      App._syncEngineBadge();
       App._syncSpeedBtn();
       App.refreshHud();
+    },
+
+    _syncEngineBadge: function () {
+      var lb = document.getElementById('log-engine-badge');
+      if (!lb) return;
+      var prov = (Config.section('llm') || {}).provider || 'openai';
+      var base = prov === 'litertlm' ? 'LiteRT'
+               : (prov === 'qnn_geniex' ? 'QNN' : 'API');
+      var ws = (window.Api && typeof Api.warmupState === 'function') ? Api.warmupState() : null;
+      var m = (window.Api && typeof Api.lastMetrics === 'function') ? Api.lastMetrics() : null;
+      var isWarming = !!(ws && ws.status === 'warming');
+      var isWarm = !!(ws && ws.status === 'warm' && ws.provider === prov);
+      var isErr = !!(ws && ws.status === 'error');
+      var lbl = lb.querySelector ? lb.querySelector('.eng-label') : null;
+      var spd = lb.querySelector ? lb.querySelector('.eng-speed') : null;
+      if (lbl) {
+        lbl.textContent = base + (isWarming ? ' · …' : '');
+      } else {
+        lb.textContent = base + (isWarming ? ' · …' : (isWarm ? ' · Hot' : ''));
+      }
+      if (spd) {
+        spd.textContent = (m && m.provider === prov && m.tokPerSec) ? (m.tokPerSec + ' t/s') : '';
+      }
+      lb.classList.toggle('local', prov !== 'openai');
+      lb.classList.toggle('warming', isWarming);
+      lb.classList.toggle('warm', isWarm);
+      lb.classList.toggle('err', isErr);
+    },
+
+    _openEngineSheet: function () {
+      var sheet = document.getElementById('sheet-engine');
+      var body = document.getElementById('engine-sheet-body');
+      if (!sheet || !body) return;
+      body.innerHTML = '';
+      var T = function (k) { return I18n.t(k); };
+      var llm = Config.section('llm') || {};
+      var cred = (window.Api && Api._resolveLlm) ? Api._resolveLlm(llm) : llm;
+      var ws = (window.Api && Api.warmupState) ? Api.warmupState() : { status: 'idle' };
+      var m = (window.Api && Api.lastMetrics) ? Api.lastMetrics() : null;
+
+      var sum = document.createElement('div');
+      sum.className = 'eng-summary';
+      var title = document.createElement('div');
+      title.innerHTML = '<b>' + T('engine.active') + ':</b> ';
+      var tVal = document.createElement('span');
+      tVal.textContent = (cred.id || llm.provider || 'openai') +
+        (cred.model ? (' · ' + cred.model) : '') +
+        (cred.backend ? (' · ' + String(cred.backend).toUpperCase()) : '');
+      title.appendChild(tVal);
+      sum.appendChild(title);
+
+      var wLine = document.createElement('div');
+      wLine.className = 'eng-meta-sub';
+      var wText = ws.status === 'warming' ? T('settings.warmup.warming')
+                : ws.status === 'warm' ? (T('settings.warmup.warm') + (ws.latencyMs ? ' · ' + ws.latencyMs + 'ms' : '') + (ws.prefilled ? ' · KV' : ''))
+                : ws.status === 'error' ? (T('settings.warmup.err') + (ws.detail || ''))
+                : T('settings.warmup.idle');
+      if (ws.status === 'warm' && ws.expiresAt && ws.expiresAt > Date.now()) {
+        var remS = Math.max(1, Math.round((ws.expiresAt - Date.now()) / 1000));
+        wText += ' · ' + (remS >= 60 ? Math.ceil(remS / 60) + 'm left' : remS + 's left');
+      }
+      wLine.textContent = wText;
+      sum.appendChild(wLine);
+
+      if (m) {
+        var mLine = document.createElement('div');
+        mLine.className = 'eng-meta-sub';
+        var mBits = [T('engine.metrics') + ': ' + m.tokPerSec + ' tok/s', 'TTFT ' + m.ttftMs + 'ms', m.totalMs + 'ms'];
+        if (m.fallbackFrom) mBits.push(m.fallbackFrom.toUpperCase() + '→' + String(m.backend || '').toUpperCase());
+        mLine.textContent = mBits.join(' · ');
+        sum.appendChild(mLine);
+      }
+      body.appendChild(sum);
+
+      var actRow = document.createElement('div');
+      actRow.className = 'btn-row compact';
+      var bWarm = document.createElement('button');
+      bWarm.type = 'button'; bWarm.className = 'mini-btn primary';
+      bWarm.textContent = T('settings.warmup.btn');
+      bWarm.onclick = function () {
+        if (!window.Api || !Api.warmupLlm) return;
+        Api.warmupLlm({ force: true }).then(function () {
+          App._openEngineSheet();
+        }).catch(function (e) {
+          App.toast(T('settings.warmup.err') + ((e && e.message) || ''), true);
+          App._openEngineSheet();
+        });
+      };
+      var bUnload = document.createElement('button');
+      bUnload.type = 'button'; bUnload.className = 'mini-btn';
+      bUnload.textContent = T('settings.warmup.unload');
+      bUnload.onclick = function () {
+        if (window.Api && Api.unloadLocalLlm) {
+          Api.unloadLocalLlm().then(function () { App._openEngineSheet(); });
+        }
+      };
+      var bCfg = document.createElement('button');
+      bCfg.type = 'button'; bCfg.className = 'mini-btn';
+      bCfg.textContent = T('engine.openSettings');
+      bCfg.onclick = function () {
+        sheet.classList.add('hidden');
+        if (window.Settings) {
+          Settings._activeTab = 'ai';
+          Settings._openSections.ai = true;
+        }
+        App.showView('settings');
+      };
+      actRow.appendChild(bWarm);
+      actRow.appendChild(bUnload);
+      actRow.appendChild(bCfg);
+      body.appendChild(actRow);
+
+      var listEl = document.createElement('div');
+      listEl.className = 'model-lib';
+      body.appendChild(listEl);
+      if (window.Api && typeof Api.listLocalModels === 'function') {
+        Api.listLocalModels().then(function (items) {
+          if (!items || !items.length || listEl.isConnected === false) return;
+          var h = document.createElement('div');
+          h.className = 'hint';
+          h.textContent = T('engine.models');
+          listEl.appendChild(h);
+          items.slice(0, 6).forEach(function (it) {
+            var active = (cred.modelPath && it.path && cred.modelPath === it.path) ||
+                         (!it.path && cred.baseUrl && it.baseUrl === cred.baseUrl && (cred.model === it.id || cred.model === it.name));
+            var row = document.createElement('div');
+            row.className = 'model-lib-row' + (active ? ' active' : '');
+            var inf = document.createElement('div');
+            inf.className = 'model-lib-info';
+            var nm = document.createElement('div');
+            nm.className = 'model-lib-name';
+            nm.textContent = it.name || it.id || it.path || it.baseUrl;
+            inf.appendChild(nm);
+            row.appendChild(inf);
+            if (active) {
+              var pill = document.createElement('span');
+              pill.className = 'active-pill';
+              pill.textContent = T('settings.local.active');
+              row.appendChild(pill);
+            } else {
+              var use = document.createElement('button');
+              use.type = 'button'; use.className = 'mini-btn primary';
+              use.textContent = T('settings.local.use');
+              use.onclick = function () {
+                var prov = it.provider || 'litertlm';
+                Config.set('llm.provider', prov);
+                if (prov === 'litertlm') {
+                  if (it.path) { Config.set('llm.litertMode', 'auto'); Config.set('llm.litertModelPath', it.path); }
+                  if (it.baseUrl) Config.set('llm.litertBaseUrl', it.baseUrl);
+                  Config.set('llm.litertModel', it.id || it.name || '');
+                } else if (prov === 'qnn_geniex') {
+                  if (it.path) Config.set('llm.qnnBundlePath', it.path);
+                  if (it.baseUrl) Config.set('llm.qnnBaseUrl', it.baseUrl);
+                  Config.set('llm.qnnModel', it.id || it.name || '');
+                } else {
+                  if (it.baseUrl) Config.set('llm.baseUrl', it.baseUrl);
+                  if (it.id || it.name) Config.set('llm.model', it.id || it.name);
+                }
+                App.updateHud();
+                if (App._built.settings && window.Settings) Settings.buildSettings();
+                sheet.classList.add('hidden');
+                if (Api.warmupLlm) Api.warmupLlm({ force: true }).catch(function () {});
+              };
+              row.appendChild(use);
+            }
+            listEl.appendChild(row);
+          });
+        }).catch(function () {});
+      }
+
+      sheet.classList.remove('hidden');
+    },
+
+    _generating: false,
+
+    _setGenerating: function (on) {
+      App._generating = !!on;
+      var send = document.getElementById('btn-send');
+      if (!send) return;
+      var allowStop = (Config.section('llm') || {}).allowStop !== false;
+      if (on && allowStop) {
+        send.disabled = false;
+        send.classList.add('stopping');
+        send.title = I18n.t('toast.genStopped');
+      } else {
+        send.classList.remove('stopping');
+        send.disabled = !!on;
+        send.title = '送信';
+      }
+    },
+
+    stopGeneration: function () {
+      if (window.Api && typeof Api.stopGeneration === 'function') Api.stopGeneration();
+      App.speaking = false;
+      App._setGenerating(false);
+      if (window.Turn && Turn.finishTurn) Turn.finishTurn();
+      var bar = document.getElementById('retry-bar');
+      if (bar) bar.classList.add('hidden');
+      App.toast(I18n.t('toast.genStopped'));
     },
 
     /* ---------------------------------------------------- storage pressure */
@@ -1332,6 +1569,10 @@
       var input = document.getElementById('input');
       var send = document.getElementById('btn-send');
       var go = function () {
+        if (App._generating && (Config.section('llm') || {}).allowStop !== false) {
+          App.stopGeneration();
+          return;
+        }
         var text = input.value.trim();
         if (!text || App.speaking) return;
         input.value = '';
@@ -1757,7 +1998,7 @@
       var retryBar = document.getElementById('retry-bar');
       if (retryBar) retryBar.classList.add('hidden');
       App.speaking = true;
-      document.getElementById('btn-send').disabled = true;
+      App._setGenerating(true);
       App.showTyping();
       Welcome.mark('talk');            /* official activity: app_launched x5 */
 
@@ -1776,15 +2017,22 @@
         cue: text,
         rpgContext: App._rpgContext(),
         sceneSection: App._sceneContext(),
-        nsfwSection: window.Nsfw ? Nsfw.screenFact() : ''
+        nsfwSection: window.Nsfw ? Nsfw.screenFact() : '',
+        onDelta: (Config.section('llm').stream !== false) ? function (partial) {
+          if (!App._turnCurrent(turnEpoch)) return;
+          App.streamBubble(partial);
+        } : undefined
       })
         .then(function (reply) {
           /* A reply that is no longer the current turn must not land at all —
              not the history, not the game state, not the face. */
           if (!App._turnCurrent(turnEpoch)) return;
           App.speaking = false;
+          App._setGenerating(false);
           if (window.Turn && Turn.finishTurn) Turn.finishTurn();
-          document.getElementById('btn-send').disabled = false;
+          if (reply.metrics && reply.metrics.fallbackFrom) {
+            App.toast(I18n.t('settings.local.fallbackNotice') + String(reply.metrics.backend || '').toUpperCase());
+          }
           App.history.push({ role: 'user', content: text });
           App.remember('user', text);
           App.remember('ryza', reply.text);
@@ -1833,8 +2081,8 @@
           if (e && e.stale) return;
           if (!App._turnCurrent(turnEpoch)) return;
           App.speaking = false;
+          App._setGenerating(false);
           if (window.Turn && Turn.finishTurn) Turn.finishTurn();
-          document.getElementById('btn-send').disabled = false;
           var bar = document.getElementById('retry-bar');
           if (bar && e.message !== 'NO_KEY') bar.classList.remove('hidden');
           var msg = String(e.message || '');
@@ -1917,13 +2165,7 @@
         })();
       };
 
-      App.typeBubble(mine, function () {
-        /* The typewriter runs at the player's text speed, and the player can
-           send a new message while it is still going. Showing the line is fine
-           (it is what she said), but by the time it finishes this reply may no
-           longer be the current turn — and voicing it then speaks the
-           superseded line over the new one, with the new reply queued behind
-           it. */
+      var finishMine = function () {
         if (!App._turnCurrent(turnEpoch)) return;
         if (mine) App.speakThen(mine, reply.emotion);
         if (!others.length) return;
@@ -1936,7 +2178,20 @@
         } else {
           showOthers();
         }
-      });
+      };
+
+      if (reply.streamed) {
+        if (mine) {
+          App.showBubble(mine);
+        } else {
+          var b = document.getElementById('bubble');
+          if (b) b.classList.remove('typing', 'speaking');
+          App._inputHint(false);
+        }
+        finishMine();
+      } else {
+        App.typeBubble(mine, finishMine);
+      }
     },
 
     speakThen: function (text, emotion) {
@@ -2167,6 +2422,18 @@
         '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>';
       if (vig) vig.classList.add('talk-glow');
       App._inputHint(true);
+    },
+
+    streamBubble: function (text) {
+      App._panelUp();
+      var b = document.getElementById('bubble');
+      var span = document.getElementById('bubble-text');
+      if (b) {
+        b.classList.remove('hidden', 'typing');
+        b.classList.add('speaking');
+      }
+      if (span) span.textContent = text;
+      App._scrollLog();
     },
 
     showBubble: function (text) {
@@ -2530,7 +2797,11 @@
     _qwenModels: [],
 
     _applyPickedModel: function (id) {
-      Config.set('llm.model', id);
+      var llm = Config.section('llm') || {};
+      var prov = llm.provider || 'openai';
+      if (prov === 'litertlm') Config.set('llm.litertModel', id);
+      else if (prov === 'qnn_geniex') Config.set('llm.qnnModel', id);
+      else Config.set('llm.model', id);
       var hit = (App._llmModels || []).filter(function (m) { return m.id === id; })[0];
       if (hit && window.Api && typeof Api.setModelMeta === 'function') Api.setModelMeta(hit);
       if (hit && hit.context && !(Number(Config.section('llm').contextWindow) > 0)) {
@@ -2540,13 +2811,17 @@
     },
 
     _fetchModels: function () {
-      var llm = Config.section('llm');
-      if (!llm.baseUrl) { App.toast(I18n.t('toast.needUrl'), true); return; }
+      var llm = Config.section('llm') || {};
+      var cred = (window.Api && Api._resolveLlm) ? Api._resolveLlm(llm) : llm;
+      var hasNative = typeof window !== 'undefined' && window.RyzaLocalLlm &&
+                      typeof window.RyzaLocalLlm.isAvailable === 'function' &&
+                      window.RyzaLocalLlm.isAvailable(cred.id || llm.provider);
+      if (!cred.baseUrl && !hasNative) { App.toast(I18n.t('toast.needUrl'), true); return; }
       if (!Config.llmReady()) { App.toast(I18n.t('toast.needKey'), true); return; }
       App.toast(I18n.t('toast.modelsWait'));
       Api.listModels().then(function (list) {
         App._llmModels = list || [];
-        var hit = App._llmModels.filter(function (m) { return m.id === llm.model; })[0];
+        var hit = App._llmModels.filter(function (m) { return m.id === cred.model; })[0];
         if (hit && hit.context && !(Number(llm.contextWindow) > 0)) {
           Config.set('llm.contextWindow', hit.context);
         }
@@ -2613,8 +2888,14 @@
     },
 
     /* ------------------------------------------------------------- skins */
+    _skinsCache: null,
+
     renderSkins: function () {
-      fetch('assets/_index/skins.json').then(function (r) { return r.json(); })
+      var load = App._skinsCache
+        ? Promise.resolve(App._skinsCache)
+        : fetch('assets/_index/skins.json').then(function (r) { return r.json(); })
+            .then(function (s) { App._skinsCache = s; return s; });
+      load
         .then(function (skins) {
           /* 导入的服装不在 skins.json 里，拼在前面（玩家自己加的排最前） */
           var imported = (Avatar.skinsIndex || []).filter(function (x) { return x.imported; });
@@ -2642,6 +2923,7 @@
               (window.Avatar && Avatar.postureSwitchable && !Avatar.postureSwitchable()
                 ? ' ' + I18n.t('skin.postureOneOnly') : '');
           }
+          var frag = document.createDocumentFragment ? document.createDocumentFragment() : root;
           outfits.forEach(function (s) {
             var el = document.createElement('div');
             var wearable = !!s.hasSpine;
@@ -2649,6 +2931,8 @@
             el.innerHTML = '<img><div class="skin-cap"><span class="t-name"></span>' +
                            '<span class="skin-id"></span></div>';
             var img = el.querySelector('img');
+            img.loading = 'lazy';
+            img.decoding = 'async';
             img.src = s.preview || 'assets/images/chara_placeholder.png';
             img.onerror = function () { img.src = 'assets/images/chara_placeholder.png'; };
             el.querySelector('.t-name').textContent = wearable
@@ -2663,8 +2947,9 @@
               App._switchSkin(s.id);
               App.renderSkins();
             };
-            root.appendChild(el);
+            frag.appendChild(el);
           });
+          if (frag !== root) root.appendChild(frag);
         });
     },
 
@@ -2797,14 +3082,25 @@
 
     _range: function (wrap, label, value, onInput) {
       var d = document.createElement('div');
-      d.className = 'field';
+      d.className = 'field range-field';
       var lab = document.createElement('label');
-      lab.textContent = label;
+      var pct = Math.round((value == null ? 1 : Number(value)) * 100);
+      var txt = document.createElement('span');
+      txt.textContent = label;
+      var valEl = document.createElement('span');
+      valEl.className = 'range-val';
+      valEl.textContent = pct + '%';
+      lab.appendChild(txt);
+      lab.appendChild(valEl);
       var input = document.createElement('input');
       input.type = 'range';
       input.min = '0'; input.max = '1'; input.step = '0.01';
       input.value = value == null ? 1 : value;
-      input.oninput = function () { onInput(parseFloat(input.value)); };
+      input.oninput = function () {
+        var n = parseFloat(input.value);
+        valEl.textContent = Math.round(n * 100) + '%';
+        onInput(n);
+      };
       d.appendChild(lab); d.appendChild(input);
       wrap.appendChild(d);
       return d;
@@ -2821,8 +3117,8 @@
        other code may call, and they are what scripts/boot_smoke.js drives.
        The generic field primitives above stay here because the alarm form and
        the memory editor use them as well. */
-    buildSettings: function () { return Settings.buildSettings(); },
-    buildCharaForm: function () { return Settings.buildCharaForm(); },
+    buildSettings: function () { App._built.settings = true; return Settings.buildSettings(); },
+    buildCharaForm: function () { App._built.chara = true; return Settings.buildCharaForm(); },
     _testLlm: function () { return Settings._testLlm(); },
     _testTts: function () { return Settings._testTts(); },
     _renderSlots: function (w) { return Settings._renderSlots(w); }

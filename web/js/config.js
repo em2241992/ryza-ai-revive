@@ -13,8 +13,9 @@
   var KEY = 'ryza.settings.v1';
 
   var DEFAULTS = {
-    /* ---- LLM (OpenAI-compatible) ---- */
+    /* ---- LLM (OpenAI-compatible / LiteRT-LM / Qualcomm QNN & GenieX) ---- */
     llm: {
+      provider: 'openai',            // openai | litertlm | qnn_geniex
       baseUrl: '',
       model: 'gpt-4o-mini',
       apiKey: '',
@@ -22,10 +23,36 @@
       maxTokens: 400,
       historyTurns: 12,
       contextWindow: 0,            // 0 = guess from model id / /v1/models
+      stream: true,                  // progressive SSE streaming when supported
+      compactPrompt: 'auto',         // auto | on | off (auto=compact for on-device engines)
       thinking: 'auto',            // auto | off | on
       thinkingEffort: 'default',   // default | off | low | medium | high | max  (xhigh→max)
       thinkingStyle: 'auto',       // auto | none | openai | openrouter | qwen | glm
-      lang: 'auto'                   // 回复语言（auto=跟随界面）
+      lang: 'auto',                  // 回复语言（auto=跟随界面）
+      /* LiteRT-LM (.litertlm / MediaPipe / local OpenAI-compatible runtime) */
+      litertMode: 'auto',            // auto | native | http
+      litertBaseUrl: 'http://127.0.0.1:8080/v1',
+      litertModelPath: '',
+      litertModel: '',
+      litertBackend: 'npu',          // npu | gpu | cpu
+      /* Qualcomm QNN / GenieX (Snapdragon Hexagon HTP / GenieAPIService / SDK) */
+      qnnMode: 'auto',               // auto | geniex | genie_service | native
+      qnnBaseUrl: 'http://127.0.0.1:18181/v1',
+      qnnModel: '',
+      qnnBundlePath: '',
+      qnnBackend: 'qnn-htp',         // qnn-htp | qnn-gpu | llamacpp-htp | cpu
+      qnnSoc: 'auto',                // auto | SM8750 | SM8650 | SM8550
+      /* Warmup & local model library */
+      warmupOnBoot: 'auto',          // auto | on | off
+      warmupPrefill: true,           // prime KV prefix cache on warmup
+      keepAliveSec: 300,             // native engine idle release timeout (0=keep)
+      localImportMode: 'auto',       // auto | reference | copy (zero-copy vs private copy)
+      nativeStream: true,            // chunked SSE streaming over /_local_llm/chat/completions
+      allowStop: true,               // allow cancelling active generation from chat bar
+      autoUnloadLowMem: true,        // unload native weights on Android onTrimMemory
+      autoBackendFallback: true,     // cascade NPU -> GPU -> CPU if backend init fails
+      validateQnnBundle: true,       // validate genie_config.json & binaries for QNN/GenieX
+      localModels: []                // [{ id, name, provider, path, baseUrl, backend, sizeBytes, addedAt }]
     },
 
     /* Two-layer conversation memory (web/js/memory.js). */
@@ -156,6 +183,7 @@
       quickCollapsed: false,         // 收起右侧快捷钮（只留一个展开键，见 index.html #quick-btns）
       timeMode: 'real',              // real=墙钟(LLM不可拨) | flow=游戏钟(LLM可拨) | manual=🌤
       flowSpeed: 60,                 // flow: in-game minutes per real minute (60 ⇒ 1 game hr / real min)
+      perfMode: 'auto',              // auto | high | eco (DPR cap + rim FBO control)
       cheat: false                   // 作弊：体力 + 金币无限（地图/任务不改）
     },
 
@@ -307,6 +335,23 @@
        whole of issue #17's friction. Same loopback rule as /_proxy. */
     llmReady: function () {
       var llm = data.llm || {};
+      var prov = llm.provider || 'openai';
+      if (prov === 'litertlm') {
+        if (String(llm.litertModelPath || '').trim()) return true;
+        var lurl = String(llm.litertBaseUrl || '').trim();
+        if (Config.isLoopbackUrl(lurl) || /^https:\/\//i.test(lurl)) return true;
+        return typeof window !== 'undefined' && !!(window.RyzaLocalLlm &&
+          typeof window.RyzaLocalLlm.isAvailable === 'function' &&
+          window.RyzaLocalLlm.isAvailable('litertlm'));
+      }
+      if (prov === 'qnn_geniex') {
+        var qurl = String(llm.qnnBaseUrl || '').trim();
+        if (Config.isLoopbackUrl(qurl) || /^https:\/\//i.test(qurl)) return true;
+        if (String(llm.qnnBundlePath || '').trim()) return true;
+        return typeof window !== 'undefined' && !!(window.RyzaLocalLlm &&
+          typeof window.RyzaLocalLlm.isAvailable === 'function' &&
+          window.RyzaLocalLlm.isAvailable('qnn_geniex'));
+      }
       if (llm.apiKey) return true;
       return Config.isLoopbackUrl(llm.baseUrl);
     },
@@ -372,6 +417,10 @@
           try { return new URL(u).host; } catch (e) { return ''; }
         }
         if (p.llm) {
+          if (p.llm.provider && (!data.llm.provider || data.llm.provider === 'openai') &&
+              !data.llm.apiKey && !data.llm.baseUrl) {
+            data.llm.provider = p.llm.provider;
+          }
           var llmHostOk = p.llm.base_url && hostOf(data.llm.baseUrl) === hostOf(p.llm.base_url);
           if (!data.llm.apiKey || !llmHostOk) {
             if (p.llm.base_url) data.llm.baseUrl = p.llm.base_url;
@@ -379,6 +428,21 @@
             if (p.llm.api_key) data.llm.apiKey = p.llm.api_key;
             if (p.llm.temperature != null) data.llm.temperature = p.llm.temperature;
           }
+          if (p.llm.litert_mode && !data.llm.litertMode) data.llm.litertMode = p.llm.litert_mode;
+          if (p.llm.litert_base_url && data.llm.litertBaseUrl === DEFAULTS.llm.litertBaseUrl) {
+            data.llm.litertBaseUrl = p.llm.litert_base_url;
+          }
+          if (p.llm.litert_model_path && !data.llm.litertModelPath) data.llm.litertModelPath = p.llm.litert_model_path;
+          if (p.llm.litert_model && !data.llm.litertModel) data.llm.litertModel = p.llm.litert_model;
+          if (p.llm.litert_backend) data.llm.litertBackend = p.llm.litert_backend;
+          if (p.llm.qnn_mode && !data.llm.qnnMode) data.llm.qnnMode = p.llm.qnn_mode;
+          if (p.llm.qnn_base_url && data.llm.qnnBaseUrl === DEFAULTS.llm.qnnBaseUrl) {
+            data.llm.qnnBaseUrl = p.llm.qnn_base_url;
+          }
+          if (p.llm.qnn_model && !data.llm.qnnModel) data.llm.qnnModel = p.llm.qnn_model;
+          if (p.llm.qnn_bundle_path && !data.llm.qnnBundlePath) data.llm.qnnBundlePath = p.llm.qnn_bundle_path;
+          if (p.llm.qnn_backend) data.llm.qnnBackend = p.llm.qnn_backend;
+          if (p.llm.qnn_soc) data.llm.qnnSoc = p.llm.qnn_soc;
         }
         if (p.tts) {
           var ttsHostOk = p.tts.base_url && hostOf(data.tts.baseUrl) === hostOf(p.tts.base_url);

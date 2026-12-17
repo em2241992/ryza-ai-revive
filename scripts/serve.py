@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import socket
 import sys
 from functools import partial
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -23,6 +24,8 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 PROVIDERS = ROOT / "config" / "providers.json"
+LOCAL_MODELS_DIR = ROOT / ".local_models"
+MODEL_EXTS = {".litertlm", ".task", ".gguf", ".bin", ".json"}
 # 8765 is the documented dev port; RYZA_PORT exists so a test can bind a free
 # one instead of fighting a dev server that is already running.
 PORT = int(os.environ.get("RYZA_PORT") or 8765)
@@ -64,6 +67,42 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _probe_port(port: int, timeout: float = 0.15) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _sanitize_model_name(raw_name: str) -> str:
+    base = os.path.basename(str(raw_name or "").replace("\\", "/")).strip()
+    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in base)
+    if not safe or safe in (".", ".."):
+        safe = "model.litertlm"
+    return safe
+
+
+def _list_local_models() -> list[dict]:
+    if not LOCAL_MODELS_DIR.is_dir():
+        return []
+    items = []
+    for entry in sorted(LOCAL_MODELS_DIR.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in MODEL_EXTS:
+            continue
+        items.append({
+            "id": entry.name,
+            "name": entry.name,
+            "path": str(entry),
+            "size": entry.stat().st_size,
+            "source": "uploaded",
+            "context_length": 4096,
+        })
+    return items
+
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
@@ -73,6 +112,25 @@ class Handler(SimpleHTTPRequestHandler):
         path = parsed.path
         if path == "/_proxy":
             self._proxy_get(parsed)
+            return
+        if path == "/_local_llm/status":
+            payload = json.dumps({
+                "host": "dev",
+                "servers": {
+                    "geniex": _probe_port(18181),
+                    "genie_service": _probe_port(8910),
+                    "litertlm_http": _probe_port(8080),
+                },
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if path == "/_local_llm/models":
+            self._send_json(200, {"object": "list", "data": _list_local_models()})
             return
         if path == "/config/providers.json" and PROVIDERS.is_file():
             raw = PROVIDERS.read_bytes()
@@ -133,8 +191,162 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
 
+    def _send_json(self, status: int, obj: dict):
+        payload = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _local_upload(self, parsed):
+        name = (parse_qs(parsed.query).get("name") or ["model.litertlm"])[0]
+        safe = _sanitize_model_name(name)
+        LOCAL_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        dest = LOCAL_MODELS_DIR / safe
+        total = int(self.headers.get("Content-Length") or 0)
+        remaining = total
+        written = 0
+        with open(dest, "wb") as fh:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                written += len(chunk)
+                remaining -= len(chunk)
+        self._send_json(200, {
+            "ok": True,
+            "id": safe,
+            "name": safe,
+            "path": str(dest),
+            "size": written,
+        })
+
+    def _local_delete(self, body: bytes):
+        try:
+            req = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            self._send_json(400, {"error": {"message": "invalid json"}})
+            return
+        raw_name = str(req.get("name") or "").strip()
+        if not raw_name:
+            self._send_json(400, {"error": {"message": "missing model name"}})
+            return
+        safe = _sanitize_model_name(raw_name)
+        if LOCAL_MODELS_DIR.is_dir():
+            target = (LOCAL_MODELS_DIR / safe).resolve()
+            root = LOCAL_MODELS_DIR.resolve()
+            if target.parent == root and target.is_file():
+                target.unlink()
+        self._send_json(200, {"ok": True})
+
+    def _local_warmup(self, body: bytes):
+        import time
+        t0 = time.monotonic()
+        try:
+            req = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            req = {}
+        base_url = str(req.get("baseUrl") or "").strip()
+        model_path = str(req.get("modelPath") or "").strip()
+        if base_url:
+            if not proxy_target_allowed(base_url):
+                self._send_json(400, {"error": {"message": "proxy target must be https (or http on loopback)"}})
+                return
+            endpoint = base_url.rstrip("/") + "/chat/completions"
+            prefill = str(req.get("prefillPrompt") or "")
+            msgs = [{"role": "system", "content": prefill}, {"role": "user", "content": "ok"}] if prefill else [{"role": "user", "content": "ping"}]
+            payload = json.dumps({
+                "model": req.get("model") or "local-model",
+                "messages": msgs,
+                "max_tokens": 1,
+                "temperature": 0,
+            }).encode("utf-8")
+            try:
+                up_req = Request(endpoint, data=payload, headers={"Content-Type": "application/json", "User-Agent": UA}, method="POST")
+                with urlopen(up_req, timeout=45):
+                    pass
+                ms = int((time.monotonic() - t0) * 1000)
+                self._send_json(200, {"ok": True, "totalMs": ms, "prefilled": bool(prefill)})
+                return
+            except Exception as e:
+                self._send_json(502, {"error": {"message": str(e)}})
+                return
+        if model_path and os.path.isfile(model_path):
+            ms = int((time.monotonic() - t0) * 1000)
+            self._send_json(200, {"ok": True, "totalMs": ms, "detail": "model file verified on disk"})
+            return
+        self._send_json(200, {"ok": True, "totalMs": int((time.monotonic() - t0) * 1000)})
+
+    def _local_validate(self, body: bytes):
+        try:
+            req = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            req = {}
+        raw_path = str(req.get("path") or "").strip()
+        if not raw_path:
+            self._send_json(200, {"ok": True, "valid": False, "detail": "No bundle path specified"})
+            return
+        from pathlib import Path as _P
+        p = _P(raw_path)
+        target_dir = p if p.is_dir() else p.parent
+        if not target_dir.is_dir():
+            self._send_json(200, {"ok": True, "valid": False, "detail": f"Directory does not exist: {raw_path}"})
+            return
+        cfg_file = p if (p.is_file() and p.name.lower() == "genie_config.json") else (target_dir / "genie_config.json")
+        has_config = False
+        if cfg_file.is_file():
+            try:
+                json.loads(cfg_file.read_text(encoding="utf-8"))
+                has_config = True
+            except Exception:
+                has_config = False
+        ctx_count = 0
+        has_tok = False
+        for item in target_dir.iterdir():
+            if not item.is_file():
+                continue
+            low = item.name.lower()
+            if low.endswith((".bin", ".ctx", ".litertlm")):
+                ctx_count += 1
+            if "tokenizer" in low and low.endswith((".json", ".model")):
+                has_tok = True
+        valid = bool(has_config and ctx_count > 0)
+        detail = f"Ready ({ctx_count} context file(s))" if valid else "Missing genie_config.json or context .bin"
+        self._send_json(200, {
+            "ok": True,
+            "valid": valid,
+            "hasConfig": has_config,
+            "contextCount": ctx_count,
+            "hasTokenizer": has_tok,
+            "detail": detail,
+        })
+
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/_local_llm/upload":
+            self._local_upload(parsed)
+            return
+        if parsed.path == "/_local_llm/unload":
+            self._send_json(200, {"ok": True})
+            return
+        if parsed.path == "/_local_llm/cancel":
+            self._send_json(200, {"ok": True})
+            return
+        if parsed.path == "/_local_llm/validate":
+            n = int(self.headers.get("Content-Length") or 0)
+            self._local_validate(self.rfile.read(n) if n else b"{}")
+            return
+        if parsed.path == "/_local_llm/delete":
+            n = int(self.headers.get("Content-Length") or 0)
+            self._local_delete(self.rfile.read(n) if n else b"{}")
+            return
+        if parsed.path == "/_local_llm/warmup":
+            n = int(self.headers.get("Content-Length") or 0)
+            self._local_warmup(self.rfile.read(n) if n else b"{}")
+            return
         if parsed.path != "/_proxy":
             self.send_error(404, "use POST /_proxy")
             return

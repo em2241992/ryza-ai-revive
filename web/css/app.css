@@ -7,7 +7,7 @@
   --safe-b:env(safe-area-inset-bottom,0px);
   --bar-h:calc(env(safe-area-inset-top,0px) + 52px);
   --bars-h:var(--bar-h);   /* single-row chrome since the 2026-09-07 UI pass */
-  --panel-h:clamp(240px,34vh,340px);  /* conversation log panel height */
+  --panel-h:clamp(210px,30vh,310px);  /* conversation log panel height */
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;background:#07050a;color:var(--ink);
@@ -76,19 +76,19 @@ input,select,textarea{font:inherit;color:inherit}
 #topbar{position:absolute;top:0;left:0;right:0;height:var(--bar-h);z-index:30;
   display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top,0px) + 6px) 10px 4px;
   background:linear-gradient(180deg,rgba(10,7,12,.72),rgba(10,7,12,.28) 70%,transparent)}
-.icon-btn{width:38px;height:38px;border-radius:11px;background:rgba(20,14,18,.6);
+.icon-btn{width:38px;height:38px;border-radius:11px;background:rgba(20,14,18,.78);
   border:1px solid var(--line);font-size:17px;display:grid;place-items:center;
-  backdrop-filter:blur(8px);transition:.15s;flex:0 0 auto}
-.icon-btn.plain{background:rgba(20,14,18,.45);border-color:transparent}
+  transition:transform .15s,background-color .15s,border-color .15s;flex:0 0 auto}
+.icon-btn.plain{background:rgba(20,14,18,.58);border-color:transparent}
 .icon-btn:active{transform:scale(.94)}
 .icon-btn img{width:18px;height:18px;display:block;filter:invert(90%) sepia(20%) saturate(400%) hue-rotate(330deg)}
 .drawer-list li img{width:18px;height:18px;filter:invert(85%) sepia(15%) saturate(400%) hue-rotate(330deg)}
 .mode-pill img{width:16px;height:16px;display:inline-block;vertical-align:-3px;margin-right:4px;
   filter:invert(85%) sepia(15%) saturate(400%) hue-rotate(330deg)}
-#btn-send img{width:20px;height:20px;filter:none;invert:0}
+#btn-send img{width:20px;height:20px;filter:none}
 .icon-btn.on{background:rgba(232,180,92,.2);border-color:var(--gold)}
-.hud-chip{font-size:12px;padding:4px 9px;border-radius:999px;background:rgba(20,14,18,.6);
-  border:1px solid var(--line);color:var(--dim);backdrop-filter:blur(8px);white-space:nowrap;
+.hud-chip{font-size:12px;padding:4px 9px;border-radius:999px;background:rgba(20,14,18,.78);
+  border:1px solid var(--line);color:var(--dim);white-space:nowrap;
   flex:0 0 auto;max-width:46vw;overflow:hidden;text-overflow:ellipsis}
 .hud-chip.shrink{flex:0 1 auto;min-width:0}
 
@@ -96,27 +96,28 @@ input,select,textarea{font:inherit;color:inherit}
    dark with the document glyph in text mode (both states are in the shots). */
 .voice-pill{display:flex;align-items:center;gap:6px;height:34px;padding:0 14px 0 9px;
   border-radius:999px;font-size:13.5px;font-weight:700;letter-spacing:.04em;flex:0 0 auto;
-  background:rgba(24,17,21,.8);border:1px solid var(--line);color:var(--ink);
-  backdrop-filter:blur(8px);transition:.18s}
+  background:rgba(24,17,21,.86);border:1px solid var(--line);color:var(--ink);
+  transition:transform .16s,background-color .16s,border-color .16s}
 .voice-pill:active{transform:scale(.95)}
 .voice-pill.on{background:linear-gradient(120deg,#ff9a3d,#f5b03d);border-color:transparent;
   color:#3a2005;box-shadow:0 3px 14px rgba(255,150,60,.35)}
-.voice-pill.off{background:rgba(24,17,21,.82);color:var(--ink)}
+.voice-pill.off{background:rgba(24,17,21,.86);color:var(--ink)}
 
 /* right side menu — the official » drawer: label left, round icon right */
 #side-menu{position:absolute;top:calc(var(--bar-h) + 4px);right:10px;z-index:34;
   display:none;flex-direction:column;gap:8px;padding:4px 0}
 #side-menu.open{display:flex;animation:side-in .18s ease}
 @keyframes side-in{from{opacity:0;transform:translateY(-8px) scale(.96)}to{opacity:1;transform:none}}
-.side-item{display:flex;align-items:center;justify-content:flex-end;gap:10px;
+.side-item{display:flex;align-items:center;justify-content:flex-end;gap:8px;
   padding:0 2px;background:none;border:0}
-.side-item span{font-size:12.5px;color:var(--ink);text-shadow:0 1px 4px rgba(0,0,0,.85);
+.side-item span{font-size:12px;color:var(--ink);background:rgba(16,11,15,.84);
+  border:1px solid var(--line);padding:4px 10px;border-radius:999px;
   letter-spacing:.02em;white-space:nowrap}
-.side-item .round{width:44px;height:44px;border-radius:50%;flex:0 0 auto;
-  background:rgba(26,18,22,.66);border:1px solid var(--line);backdrop-filter:blur(8px);
-  display:grid;place-items:center;transition:.15s}
+.side-item .round{width:42px;height:42px;border-radius:50%;flex:0 0 auto;
+  background:rgba(26,18,22,.84);border:1px solid var(--line);
+  display:grid;place-items:center;transition:transform .15s,background-color .15s}
 .side-item:active .round{transform:scale(.92)}
-.side-item .round img{width:20px;height:20px;display:block;
+.side-item .round img{width:19px;height:19px;display:block;
   filter:invert(88%) sepia(22%) saturate(500%) hue-rotate(330deg)}
 .side-item .round.gold{background:linear-gradient(150deg,rgba(232,180,92,.92),rgba(201,143,60,.88))}
 .side-item .round.gold img{filter:none}
@@ -143,8 +144,9 @@ body.shell-electron #topbar .hud-chip{-webkit-app-region:no-drag}
 .drawer-name{font-weight:700;letter-spacing:.04em}
 .drawer-sub{font-size:12px;color:var(--dim);margin-top:2px}
 .drawer-list{list-style:none;margin:8px 0 0;padding:0;flex:1;overflow:auto}
-.drawer-list li{padding:13px 18px;display:flex;gap:11px;align-items:center;cursor:pointer;
-  border-left:3px solid transparent;transition:.13s}
+.drawer-list li{padding:12px 18px;display:flex;gap:11px;align-items:center;cursor:pointer;
+  border-left:3px solid transparent;transition:background-color .13s,border-color .13s}
+.drawer-list li:nth-child(5),.drawer-list li:nth-child(8){border-bottom:1px solid rgba(232,180,92,.1)}
 .drawer-list li:hover{background:rgba(232,180,92,.07)}
 .drawer-list li.active{background:rgba(232,180,92,.13);border-left-color:var(--gold);color:var(--gold)}
 .drawer-foot{padding:11px 16px calc(14px + var(--safe-b));font-size:11px;color:#6d5f57;
@@ -163,7 +165,7 @@ body.boot #topbar > #winctl{display:flex;pointer-events:auto;
 
 /* ------------------------------------------------------------- views */
 .view{position:absolute;inset:0;z-index:20;display:none;flex-direction:column;
-  padding-top:var(--bars-h)}
+  padding-top:var(--bars-h);contain:layout style}
 .view.active{display:flex}
 /* Talk is an overlay on the stage; every other screen is its own dark page
    (blur_drawer_scaffold / dark_radial_background in the source) so text
@@ -194,8 +196,8 @@ select{background:rgba(20,14,18,.9);border:1px solid var(--line);border-radius:9
   -webkit-overflow-scrolling:touch}
 #mode-bar::-webkit-scrollbar{display:none}
 .mode-pill{flex:0 0 auto;font-size:12.5px;padding:7px 13px;border-radius:999px;
-  background:rgba(26,18,22,.72);border:1px solid var(--line);color:var(--dim);
-  backdrop-filter:blur(8px);transition:.15s;white-space:nowrap}
+  background:rgba(26,18,22,.84);border:1px solid var(--line);color:var(--dim);
+  transition:transform .15s,background-color .15s,border-color .15s;white-space:nowrap}
 .mode-pill:active{transform:scale(.95)}
 .mode-pill.active{background:rgba(232,180,92,.22);border-color:var(--gold);color:var(--gold);font-weight:600}
 .mode-sep{width:1px;background:var(--line);margin:4px 3px;flex:0 0 auto}
@@ -203,52 +205,48 @@ select{background:rgba(20,14,18,.9);border:1px solid var(--line);border-radius:9
 .sheet-scene{display:flex;gap:6px;align-items:center;padding:6px 12px 2px;flex-wrap:wrap}
 .sheet-scene .icon-btn{width:32px;height:32px}
 
-/* RPG cluster — bottom-left of the stage, above the log panel (official:
-   apple row, then a dark coin pill with a thousands separator, then Lv). */
-#hud-cluster{position:absolute;left:12px;bottom:calc(var(--panel-h) + 14px);z-index:16;
-  display:flex;flex-direction:column;gap:6px;pointer-events:auto}
-.apple-row{display:flex;gap:2px;align-items:center;background:none;border:0;padding:2px 0}
-.apple-row img{width:26px;height:26px;display:block;filter:drop-shadow(0 2px 3px rgba(0,0,0,.55))}
-.apple-row b{font-size:12px;color:var(--ink);margin-left:6px;text-shadow:0 1px 3px rgba(0,0,0,.9)}
-.hud-line{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
-.money-pill{display:flex;align-items:center;gap:8px;min-width:120px;
-  background:rgba(16,11,15,.72);border:1px solid var(--line);border-radius:999px;
-  padding:5px 14px 5px 6px;backdrop-filter:blur(8px)}
-.money-pill img{width:26px;height:26px;display:block}
-.money-pill b{font-size:14px;font-weight:700;letter-spacing:.03em}
-.lv-pill{align-self:flex-start;font-size:12px;color:var(--ink);background:none;border:0;
-  padding:0 4px;text-shadow:0 1px 4px rgba(0,0,0,.95);letter-spacing:.04em}
+/* RPG cluster — bottom-left of the stage, above the log panel */
+#hud-cluster{position:absolute;left:10px;bottom:calc(var(--panel-h) + 10px);z-index:16;
+  display:flex;flex-direction:column;gap:5px;pointer-events:auto}
+.apple-row{display:flex;gap:2px;align-items:center;background:none;border:0;padding:1px 0}
+.apple-row img{width:21px;height:21px;display:block;filter:drop-shadow(0 2px 3px rgba(0,0,0,.55))}
+.apple-row b{font-size:11.5px;color:var(--ink);margin-left:5px;text-shadow:0 1px 3px rgba(0,0,0,.9)}
+.hud-line{display:flex;flex-direction:row;align-items:center;gap:6px}
+.money-pill{display:flex;align-items:center;gap:6px;
+  background:rgba(16,11,15,.82);border:1px solid var(--line);border-radius:999px;
+  padding:4px 11px 4px 5px}
+.money-pill img{width:21px;height:21px;display:block}
+.money-pill b{font-size:13px;font-weight:700;letter-spacing:.03em}
+.lv-pill{font-size:11.5px;font-weight:600;color:var(--ink);background:rgba(16,11,15,.72);
+  border:1px solid var(--line);border-radius:999px;padding:4px 9px;letter-spacing:.04em}
 
-/* right round buttons — posture (dual-posture stages only), history ⇧,
-   quest flag, bag (the official circle stack over the stage edge) */
-#quick-btns{position:absolute;right:12px;bottom:calc(var(--panel-h) + 14px);z-index:16;
-  display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:auto}
-/* 缩放三键横排：把竖排高度从 3×46+18 压到 1×46，立绘少被盖一截 */
-#quick-btns .zoom-row{display:flex;gap:6px;align-items:center}
-/* 收起整列（报告：＋－挡视线、没法缩回去）。只留收起键自己，位置不动。
-   小一号 + 半透明：收起后它一个钮占的地方要尽量少。 */
-#quick-btns .quick-toggle{width:34px;height:34px;font-size:12px;opacity:.7}
+/* right round buttons — decluttered floating controls over the stage edge */
+#quick-btns{position:absolute;right:10px;bottom:calc(var(--panel-h) + 10px);z-index:16;
+  display:flex;flex-direction:column;gap:6px;align-items:flex-end;pointer-events:auto;
+  opacity:.82;transition:opacity .15s}
+#quick-btns:hover,#quick-btns:focus-within{opacity:1}
+#quick-btns .zoom-row{display:flex;gap:3px;align-items:center;padding:3px;
+  background:rgba(20,14,18,.82);border:1px solid var(--line);border-radius:999px}
+#quick-btns .zoom-row .round-btn{width:30px;height:30px;border:0;background:transparent;font-size:12px}
+#quick-btns .zoom-row .round-btn:hover{background:rgba(232,180,92,.16)}
+#quick-btns .quick-toggle{width:30px;height:30px;font-size:11px;opacity:.72}
 #quick-btns .quick-toggle:active{transform:scale(.92)}
 #quick-btns .quick-toggle:hover{opacity:1}
 body.quick-collapsed #quick-btns > *:not(#btn-quick-toggle){display:none}
-/* 侧栏打开时让位：官方那张截图里右侧只有菜单项，没有快捷钮。
-   叠在一起既难看又容易点错（走查截图 151827 抓到过）。 */
 body.side-open #quick-btns{opacity:0;pointer-events:none;transition:opacity .15s}
-.round-btn{width:46px;height:46px;border-radius:50%;background:rgba(26,18,22,.62);
-  border:1px solid var(--line);backdrop-filter:blur(8px);display:grid;place-items:center;
-  font-size:13px;font-weight:700;color:var(--ink);transition:.15s;flex:0 0 auto}
+.round-btn{width:38px;height:38px;border-radius:50%;background:rgba(22,15,19,.82);
+  border:1px solid var(--line);display:grid;place-items:center;
+  font-size:12px;font-weight:700;color:var(--ink);transition:transform .15s,background-color .15s;flex:0 0 auto}
 .round-btn:active{transform:scale(.92)}
-.round-btn img{width:20px;height:20px;display:block;
+.round-btn img{width:17px;height:17px;display:block;
   filter:invert(88%) sepia(22%) saturate(500%) hue-rotate(330deg)}
 
-/* conversation log panel — the official bottom sheet: avatar + name + mode
-   description, the line itself, page dots. Replaces the old floating bubble
-   (which walled off the stage and faded itself away). */
+/* conversation log panel — bottom sheet */
 #log-panel{position:absolute;left:0;right:0;bottom:0;height:var(--panel-h);z-index:15;
-  display:flex;flex-direction:column;padding:0 16px calc(6px + var(--safe-b));
-  background:linear-gradient(180deg,rgba(10,7,12,.88),rgba(10,7,12,.94) 30%,rgba(10,7,12,.96));
+  display:flex;flex-direction:column;padding:0 14px calc(6px + var(--safe-b));
+  background:linear-gradient(180deg,rgba(10,7,12,.88),rgba(10,7,12,.95) 30%,rgba(10,7,12,.97));
   backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
-  border-top:1px solid rgba(232,180,92,.16);pointer-events:auto;
+  border-top:1px solid rgba(232,180,92,.16);pointer-events:auto;contain:layout style;
   transition:height .22s ease}
 /* Collapsed (official: ⇧ hides the conversation area down to the input row —
    the whole stage opens up; the shipped screenshots' menu shots are this
@@ -265,14 +263,29 @@ body.side-open #quick-btns{opacity:0;pointer-events:none;transition:opacity .15s
    line half-cut mid-glyph. Ellipsis after two full lines instead. */
 #phone.panel-collapsed #bubble{display:-webkit-box;-webkit-line-clamp:2;
   -webkit-box-orient:vertical;overflow:hidden;line-height:1.5}
-#log-head{display:flex;align-items:center;gap:10px;padding:10px 0 8px;
+#log-head{display:flex;align-items:center;gap:10px;padding:8px 0 6px;
   border-bottom:1px solid rgba(232,180,92,.14);flex:0 0 auto;cursor:pointer}
-#log-avatar{width:40px;height:40px;border-radius:50%;object-fit:cover;
+#log-avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;
   border:1px solid var(--line);background:#2a1e24}
-#log-ident{min-width:0}
+#log-ident{min-width:0;flex:1}
 #log-name{font-size:13.5px;font-weight:700;color:var(--gold);letter-spacing:.04em}
-#log-sub{font-size:11.5px;color:var(--dim);margin-top:2px;white-space:nowrap;
+#log-sub{font-size:11.5px;color:var(--dim);margin-top:1px;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
+.engine-badge{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;
+  font-size:10.5px;font-weight:600;letter-spacing:.03em;padding:3px 9px;border-radius:999px;
+  border:1px solid var(--line);background:rgba(26,18,22,.82);color:var(--dim);cursor:pointer;
+  transition:border-color .15s,background .15s}
+.engine-badge:active{transform:scale(.96)}
+.eng-dot{width:6px;height:6px;border-radius:50%;background:rgba(246,236,223,.35);flex:0 0 auto}
+.eng-speed{font-size:9.5px;opacity:.88;font-variant-numeric:tabular-nums}
+.eng-speed:empty{display:none}
+.engine-badge.local{border-color:rgba(127,176,105,.55);color:var(--leaf);background:rgba(127,176,105,.12)}
+.engine-badge.warming{border-color:rgba(232,180,92,.65);color:var(--gold);background:rgba(232,180,92,.14)}
+.engine-badge.warming .eng-dot{background:var(--gold);box-shadow:0 0 6px var(--gold)}
+.engine-badge.warm{border-color:rgba(127,176,105,.75);color:#cfe9c3;background:rgba(127,176,105,.2)}
+.engine-badge.warm .eng-dot{background:#8fe388;box-shadow:0 0 6px #8fe388}
+.engine-badge.err{border-color:rgba(220,96,90,.7);color:#ffb0a0;background:rgba(220,96,90,.14)}
+.engine-badge.err .eng-dot{background:#ff7a70}
 #log-body{flex:1;overflow-y:auto;overflow-x:hidden;position:relative;padding-top:8px}
 #bubble{max-width:min(680px,100%);line-height:1.75;font-size:16px;animation:pop .22s ease;
   text-shadow:0 1px 3px rgba(0,0,0,.8);transition:opacity .3s ease}
@@ -322,6 +335,11 @@ body.side-open #quick-btns{opacity:0;pointer-events:none;transition:opacity .15s
   border-color:transparent;box-shadow:0 3px 12px rgba(255,150,60,.35)}
 .send-btn img{filter:none}
 .send-btn:disabled{opacity:.45}
+.send-btn.stopping{background:linear-gradient(160deg,#d95a50,#b03a32);
+  box-shadow:0 3px 12px rgba(217,90,80,.35);position:relative}
+.send-btn.stopping img{display:none}
+.send-btn.stopping::after{content:"";width:14px;height:14px;border-radius:3px;
+  background:#fff4ec;display:block;margin:auto}
 
 /* -------------------------------------------------------- world view */
 #world-body{flex:1;display:flex;overflow:hidden}
@@ -340,7 +358,7 @@ body.side-open #quick-btns{opacity:0;pointer-events:none;transition:opacity .15s
   animation:spot-pulse 2.2s ease-in-out infinite}
 @keyframes spot-pulse{0%,100%{opacity:.35;transform:scale(.92)}50%{opacity:.9;transform:scale(1.06)}}
 .map-pin .pin-here{position:absolute;top:0;width:18px;height:18px}
-.map-pin .pin-faces{display:flex;gap:-4px;margin-top:-6px}
+.map-pin .pin-faces{display:flex;margin-top:-6px}
 .map-pin .pin-faces img{width:18px;height:18px;border-radius:50%;border:1px solid var(--gold);
   object-fit:cover;background:#2a1e24;margin-left:-4px}
 .map-pin .pin-cap{font-size:10.5px;color:var(--dim);text-align:center;line-height:1.3;max-width:100%}
@@ -357,7 +375,8 @@ body.side-open #quick-btns{opacity:0;pointer-events:none;transition:opacity .15s
 /* --------------------------------------------------------- list views */
 #quest-list,#alarm-list,#memory-list{flex:1;overflow:auto;padding:14px;display:flex;
   flex-direction:column;gap:10px}
-.card{background:rgba(26,18,22,.82);border:1px solid var(--line);border-radius:var(--radius);padding:13px 15px}
+.card{background:rgba(26,18,22,.82);border:1px solid var(--line);border-radius:var(--radius);padding:13px 15px;
+  content-visibility:auto;contain-intrinsic-size:auto 96px}
 .card.done{opacity:.55}
 .card-title{font-weight:600;margin-bottom:4px;display:flex;gap:8px;align-items:center}
 .card-sub{font-size:12.5px;color:var(--dim);line-height:1.6}
@@ -372,7 +391,8 @@ body.side-open #quick-btns{opacity:0;pointer-events:none;transition:opacity .15s
 #skin-grid{flex:1;overflow:auto;padding:14px;display:grid;gap:12px;
   grid-template-columns:repeat(auto-fill,minmax(140px,1fr));align-content:start}
 .skin-card{background:rgba(26,18,22,.82);border:1px solid var(--line);border-radius:var(--radius);
-  overflow:hidden;cursor:pointer;transition:.15s}
+  overflow:hidden;cursor:pointer;transition:transform .15s,border-color .15s;
+  content-visibility:auto;contain-intrinsic-size:auto 220px}
 .skin-card:hover{border-color:var(--gold);transform:translateY(-2px)}
 .skin-card.active{border-color:var(--gold);box-shadow:0 0 18px rgba(232,180,92,.3)}
 .skin-card img{width:100%;display:block;aspect-ratio:3/4;object-fit:cover;background:#20171c}
@@ -527,7 +547,7 @@ input[type=range]{width:100%;accent-color:var(--gold)}
 .hud-chip b{color:var(--gold);font-weight:700}
 
 .qcard{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
-  padding:14px;margin-bottom:14px}
+  padding:14px;margin-bottom:14px;content-visibility:auto;contain-intrinsic-size:auto 150px}
 .qcard-top{display:flex;gap:10px;align-items:center}
 .qico{width:34px;height:34px;filter:invert(85%) sepia(15%) saturate(400%) hue-rotate(330deg)}
 .qhead{flex:1}
@@ -599,24 +619,6 @@ input[type=range]{width:100%;accent-color:var(--gold)}
   #bubble{font-size:15.5px}
   .map-pins{grid-template-columns:repeat(3,1fr)}
 }
-
-/* ---------------------------------------------- world map (area plates) */
-/* Official area artwork with calibrated pins. Grid mode is untouched. */
-#world-fields.wmp-on{position:relative;display:block;overflow-y:auto;overflow-x:hidden}
-.wmp-layer{position:absolute;inset:0;transform-origin:50% 50%;transition:transform .18s ease-out}
-.wmp-plate{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;
-  -webkit-user-drag:none;user-select:none}
-/* 这条是第一版地图留下的固定 32×32；新版钉子靠 transform 定位 + flex 竖排，
-   固定高度会把地名的 flex 子项压成 4px 高的黑条（实测过）。尺寸交给内容。 */
-/* 官方 SVG 自带宽高属性（width="100%"），普通规则压不住，必须 !important */
-.wmp-pin img{width:32px !important;height:32px !important;display:block;pointer-events:none}
-.wmp-pin svg{width:32px !important;height:32px !important}
-/* 旧版 .wmp-me 尺寸（26px）已删：新版是 74×28 绶带 + 38px 头像 */
-.wmp-pin.here img{filter:drop-shadow(0 0 6px rgba(240,200,120,.9))}
-/* 旧版 .wmp-me img 尺寸已删（同上） */
-.wmp-ctl{position:absolute;right:10px;bottom:10px;display:flex;flex-direction:column;gap:6px}
-.wmp-btn{width:34px;height:34px;border-radius:50%;border:1px solid var(--line);
-  background:rgba(0,0,0,.45);color:var(--fg);font-size:15px;cursor:pointer}
 
 /* ---------------------------------------------- world map（官方形态）*/
 /* 官方截图对照：地图铺满、水滴标记 + 深色地名胶囊、当前地用头像水滴 +
@@ -720,3 +722,101 @@ input[type=range]{width:100%;accent-color:var(--gold)}
 #view-world.map-mode #world-npcs{display:none}
 #view-world.map-mode #world-body{display:block}
 #view-world.map-mode #world-fields{position:absolute;inset:0}
+
+/* ------------------------------------------- organized settings & grids */
+.sheet{contain:layout style}
+.settings-tabs{position:sticky;top:-14px;z-index:5;display:flex;gap:6px;flex-wrap:nowrap;
+  overflow-x:auto;scrollbar-width:none;padding:8px 0 10px;margin:-6px 0 12px;
+  background:linear-gradient(180deg,rgba(10,7,12,.97) 75%,rgba(10,7,12,0))}
+.settings-tabs::-webkit-scrollbar{display:none}
+.settings-tabs .chip{flex:0 0 auto}
+
+.cfg-card{background:rgba(26,18,22,.82);border:1px solid var(--line);border-radius:var(--radius);
+  margin-bottom:12px;contain:layout style}
+.cfg-sum{list-style:none;display:flex;align-items:center;gap:8px;padding:12px 14px;
+  cursor:pointer;font-weight:600;font-size:14px;color:var(--ink)}
+.cfg-sum::-webkit-details-marker{display:none}
+.cfg-sum::before{content:"▸";color:var(--gold);font-size:12px;display:inline-block;
+  transition:transform .18s ease}
+.cfg-card[open] > .cfg-sum::before{transform:rotate(90deg)}
+.cfg-sum-title{flex:1;min-width:0}
+.cfg-badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;
+  background:rgba(232,180,92,.14);border:1px solid var(--line);color:var(--gold);
+  white-space:nowrap;max-width:46%;overflow:hidden;text-overflow:ellipsis}
+.cfg-body{padding:2px 14px 14px;border-top:1px solid rgba(232,180,92,.12)}
+.cfg-body > .field:first-child,.cfg-body > .field-grid:first-child{margin-top:10px}
+
+.cfg-sub{margin-top:12px;border:1px solid rgba(232,180,92,.14);border-radius:11px;
+  background:rgba(16,11,15,.48)}
+.cfg-sub summary{list-style:none;padding:9px 12px;font-size:12.5px;color:var(--dim);
+  cursor:pointer;display:flex;align-items:center;gap:6px}
+.cfg-sub summary::-webkit-details-marker{display:none}
+.cfg-sub summary::before{content:"▸";color:var(--gold);font-size:11px;
+  transition:transform .18s ease}
+.cfg-sub[open] > summary::before{transform:rotate(90deg)}
+.cfg-sub-body{padding:4px 12px 12px;border-top:1px solid rgba(232,180,92,.1)}
+
+@supports (interpolate-size:allow-keywords){
+  .cfg-card::details-content{interpolate-size:allow-keywords;overflow:clip;
+    transition:block-size .22s ease,content-visibility .22s ease;transition-behavior:allow-discrete}
+  .cfg-card:not([open])::details-content{block-size:0}
+}
+
+.field-grid{display:grid;gap:10px}
+.field-grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.field-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media (max-width:420px){
+  .field-grid-2{grid-template-columns:1fr}
+}
+
+.range-field label{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.range-val{font-size:11.5px;color:var(--gold);font-variant-numeric:tabular-nums}
+.btn-row.compact{margin-top:10px;gap:8px}
+.btn-row.compact .btn{padding:9px 10px;font-size:13px}
+
+.probe-box{margin-top:10px;padding:9px 11px;border-radius:10px;font-size:12px;line-height:1.5;
+  white-space:pre-line;border:1px solid var(--line);background:rgba(16,11,15,.72);color:var(--dim)}
+.probe-box.ok{border-color:rgba(127,176,105,.55);color:#cfe9c3;background:rgba(127,176,105,.1)}
+
+.upload-prog{margin-top:8px;padding:7px 10px;border-radius:9px;font-size:12px;
+  border:1px solid var(--gold);background:rgba(232,180,92,.12);color:var(--gold)}
+
+.warmup-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:10px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);
+  background:rgba(16,11,15,.65);flex-wrap:wrap}
+.warmup-status{font-size:12px;color:var(--dim);flex:1;min-width:140px}
+.warmup-status.warming{color:var(--gold)}
+.warmup-status.warm{color:#cfe9c3}
+.warmup-status.error{color:#ffb0a0}
+.warmup-actions{display:flex;gap:6px;flex:0 0 auto}
+
+.model-lib{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.model-lib-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:9px;
+  border:1px solid rgba(232,180,92,.16);background:rgba(20,14,18,.68)}
+.model-lib-row.active{border-color:rgba(127,176,105,.72);background:rgba(127,176,105,.12)}
+.model-lib-info{flex:1;min-width:0}
+.model-lib-name{font-size:12.5px;font-weight:600;color:var(--ink);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.model-lib-sub{font-size:11px;color:var(--dim);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.active-pill{font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;
+  background:rgba(127,176,105,.22);border:1px solid rgba(127,176,105,.65);color:#cfe9c3;flex:0 0 auto}
+
+.chip{display:inline-flex;align-items:center;gap:5px}
+.srv-dot{width:6px;height:6px;border-radius:50%;background:rgba(246,236,223,.28);flex:0 0 auto}
+.srv-dot.online{background:#8fe388;box-shadow:0 0 5px #8fe388}
+.srv-dot.offline{background:rgba(246,236,223,.24)}
+
+.bundle-status{margin-top:6px;font-size:11.5px;color:var(--dim);line-height:1.4}
+.bundle-status.ok{color:#cfe9c3}
+.bundle-status.bad{color:#ffb0a0}
+
+#engine-sheet-body{display:flex;flex-direction:column;gap:10px;max-height:66vh;overflow-y:auto}
+.eng-summary{padding:10px 12px;border-radius:11px;border:1px solid var(--line);
+  background:rgba(18,12,16,.72);font-size:12.5px;line-height:1.55;color:var(--ink)}
+.eng-meta-sub{font-size:11.5px;color:var(--dim);margin-top:2px;font-variant-numeric:tabular-nums}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.001ms !important;animation-iteration-count:1 !important;
+    transition-duration:.001ms !important}
+}

@@ -103,6 +103,7 @@
         <div id="log-name">ライザ</div>
         <div id="log-sub" title="対話モード">自由に雑談を楽しむモード</div>
       </div>
+      <button type="button" id="log-engine-badge" class="engine-badge" title="LLM Engine"><span class="eng-dot"></span><span class="eng-label">API</span><span class="eng-speed"></span></button>
     </div>
     <div id="log-body">
       <div id="bubble"><span id="bubble-text"></span></div>
@@ -268,6 +269,12 @@
   <div class="sheet-handle"></div>
   <h3 data-i18n="nav.lang">语言</h3>
   <div id="lang-list" class="lang-list"></div>
+</div>
+
+<div id="sheet-engine" class="sheet hidden">
+  <div class="sheet-handle"></div>
+  <h3 data-i18n="engine.sheet">本地 / 模型引擎</h3>
+  <div id="engine-sheet-body"></div>
 </div>
 
 <div id="overlay-title" class="overlay">

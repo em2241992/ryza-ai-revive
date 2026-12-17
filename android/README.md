@@ -20,7 +20,14 @@ Pipeline: `aapt2 compile/link` → `javac --release 11` → `d8` →
 gitignored). Install with `adb install -r` or sideload.
 
 The Gradle project still works for Android Studio users
-(`assets.srcDirs = ["../../web"]`), but the script above is the maintained path.
+(`assets.srcDirs = ["../../web"]`), and supports optional bundled NPU/QNN runtimes:
+
+```sh
+./gradlew assembleRelease -PenableOnDeviceNpu=true          # LiteRT-LM + QNN HTP delegate
+./gradlew assembleRelease -PenableOnDeviceNpu=true -PenableGenieX=true
+```
+
+Both Gradle and non-Gradle builds also expose `LocalLlmBridge` (`window.RyzaLocalLlm` + `/_local_llm/*`) for local loopback GenieX (`127.0.0.1:18181`), GenieAPIService (`127.0.0.1:8910`), and LiteRT-LM servers (`127.0.0.1:8080`), plus SAF `.litertlm` model picking.
 
 ## Packaging
 

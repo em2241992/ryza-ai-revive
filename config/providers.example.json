@@ -1,11 +1,22 @@
 {
   "_note": "Copy to providers.json and fill keys. serve.py hydrates empty settings from that file. Do not commit providers.json.",
   "llm": {
-    "provider": "openai-compatible",
+    "provider": "openai",
     "base_url": "https://example.invalid/v1",
     "model": "your-model",
     "api_key": "",
-    "temperature": 0.9
+    "temperature": 0.9,
+    "litert_mode": "auto",
+    "litert_base_url": "http://127.0.0.1:8080/v1",
+    "litert_model_path": "",
+    "litert_model": "",
+    "litert_backend": "npu",
+    "qnn_mode": "auto",
+    "qnn_base_url": "http://127.0.0.1:18181/v1",
+    "qnn_model": "",
+    "qnn_bundle_path": "",
+    "qnn_backend": "qnn-htp",
+    "qnn_soc": "auto"
   },
   "tts": {
     "provider": "openai-compatible",

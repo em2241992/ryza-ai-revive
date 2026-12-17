@@ -202,7 +202,14 @@
     _fboW: 0,
     _fboH: 0,
     _rimShader: null,
+    _rimLocPos: -1,
+    _rimLocUv: -1,
     _quadBuf: null,
+    _paused: false,
+    _rafId: 0,
+    _sizeDirty: true,
+    _frameCount: 0,
+    _ro: null,
     _typeMap: null,
     _lookMul: 1,
     /* frozen pointer reference during one-shots (see _applyLook) */
@@ -266,11 +273,27 @@
       }
       Avatar.scene = makeLayer(Avatar.host);
       Avatar.avatar = makeLayer(Avatar.host);
-      window.addEventListener('resize', function () { Avatar.resize(); });
+      Avatar._sizeDirty = true;
+      window.addEventListener('resize', function () { Avatar._sizeDirty = true; Avatar.resize(); });
       if (window.visualViewport) {
-        window.visualViewport.addEventListener('resize', function () { Avatar.resize(); });
+        window.visualViewport.addEventListener('resize', function () { Avatar._sizeDirty = true; Avatar.resize(); });
       }
-      requestAnimationFrame(Avatar._loop);
+      if (typeof ResizeObserver === 'function' && Avatar.host.canvas) {
+        try {
+          Avatar._ro = new ResizeObserver(function () { Avatar._sizeDirty = true; });
+          Avatar._ro.observe(Avatar.host.canvas);
+        } catch (e) { Avatar._ro = null; }
+      }
+      if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden) {
+            Avatar._stopLoop();
+          } else if (!Avatar._paused) {
+            Avatar._startLoop();
+          }
+        });
+      }
+      Avatar._startLoop();
       Avatar._bindPointer();
       Promise.all([
         fetch('assets/data/posture_camera.json').then(function (r) { return r.json(); }),
@@ -295,10 +318,48 @@
       return (w > 0 && w / el.clientWidth) || 1;
     },
 
+    _effectiveDpr: function (canvas) {
+      var raw = Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+      var mode = 'auto';
+      try { mode = (Config && Config.section('app').perfMode) || 'auto'; } catch (e) {}
+      if (mode === 'eco') raw = Math.min(raw, 1.5);
+      else if (mode === 'auto') raw = Math.min(raw, 2);
+      return raw * Avatar._cssZoom(canvas);
+    },
+
+    _startLoop: function () {
+      if (Avatar._paused || (typeof document !== 'undefined' && document.hidden)) return;
+      if (Avatar._rafId) return;
+      Avatar._last = 0;
+      Avatar._rafId = requestAnimationFrame(Avatar._loop);
+    },
+
+    _stopLoop: function () {
+      if (Avatar._rafId) {
+        cancelAnimationFrame(Avatar._rafId);
+        Avatar._rafId = 0;
+      }
+      Avatar._last = 0;
+    },
+
+    setPaused: function (on) {
+      var next = !!on;
+      if (Avatar._paused === next) return;
+      Avatar._paused = next;
+      if (next) Avatar._stopLoop();
+      else {
+        Avatar._sizeDirty = true;
+        Avatar._startLoop();
+      }
+    },
+
+    isPaused: function () { return !!Avatar._paused; },
+
     resize: function () {
       var host = Avatar.host;
       if (!host) return;
-      var dpr = Math.max(1, window.devicePixelRatio || 1) * Avatar._cssZoom(host.canvas);
+      Avatar._sizeDirty = false;
+      var dpr = Avatar._effectiveDpr(host.canvas);
       var w = Math.max(1, Math.floor(host.canvas.clientWidth));
       var h = Math.max(1, Math.floor(host.canvas.clientHeight));
       var bw = Math.max(1, Math.floor(w * dpr));
@@ -2979,15 +3040,21 @@
 
     /* --------------------------------------------------------------- loop */
     _loop: function (now) {
-      requestAnimationFrame(Avatar._loop);
+      if (Avatar._paused || (typeof document !== 'undefined' && document.hidden)) {
+        Avatar._rafId = 0;
+        return;
+      }
+      Avatar._rafId = requestAnimationFrame(Avatar._loop);
       var dt = Avatar._last ? Math.min((now - Avatar._last) / 1000, 0.05) : 0;
       Avatar._last = now;
+      Avatar._frameCount = (Avatar._frameCount + 1) | 0;
 
       var host = Avatar.host;
-      if (host && Avatar.scene) {
+      if (host && Avatar.scene && (Avatar._sizeDirty || (!Avatar._ro && (Avatar._frameCount % 30) === 0))) {
+        Avatar._sizeDirty = false;
         var cw = Math.max(1, Math.floor(host.canvas.clientWidth));
         var ch = Math.max(1, Math.floor(host.canvas.clientHeight));
-        var cdpr = Math.max(1, window.devicePixelRatio || 1) * Avatar._cssZoom(host.canvas);
+        var cdpr = Avatar._effectiveDpr(host.canvas);
         if (cw !== Avatar.scene.cssW || ch !== Avatar.scene.cssH || cdpr !== Avatar.scene.dpr) {
           Avatar.resize();
         }
@@ -3119,50 +3186,85 @@
       return /face_cheek|face_pale|face_tear|face_sweat|mouth_drool/.test(n);
     },
 
-    _drawLayer: function (L) {
-      if (!L || !L.ready || !L.skeleton) return;
-      var sk = L.skeleton, i, slot, n, att;
-      var savedBlend = [], savedMul = [], savedA = [], savedSetup = [];
-      for (i = 0; i < sk.slots.length; i++) {
-        slot = sk.slots[i];
-        n = (slot.data && slot.data.name) || '';
+    _ensureLayerSlotCache: function (L) {
+      var sk = L && L.skeleton;
+      if (!sk) return null;
+      if (L._slotCache && L._slotCache.skeleton === sk) return L._slotCache;
+      var setupMul = [], overlayMul = [], pmaMul = [], nonPma = [];
+      for (var i = 0; i < sk.slots.length; i++) {
+        var slot = sk.slots[i];
+        var n = (slot.data && slot.data.name) || '';
         if (Avatar._isSetupMul(n)) {
-          att = slot.getAttachment();
-          savedSetup.push({ slot: slot, att: att });
-          if (att) slot.setAttachment(null);
-          continue;
-        }
-        if (slot.data.blendMode === 2 && Avatar._isOverlayMul(n)) {
-          savedBlend.push({ slot: slot, blend: slot.data.blendMode });
-          slot.data.blendMode = 0;
-          continue;
-        }
-        if (slot.data.blendMode === 2) {
-          att = slot.getAttachment();
-          savedMul.push({ slot: slot, att: att });
-          if (att) slot.setAttachment(null);
+          setupMul.push(slot);
+          nonPma.push(slot);
+        } else if (slot.data.blendMode === 2 && Avatar._isOverlayMul(n)) {
+          overlayMul.push(slot);
+          nonPma.push(slot);
+        } else if (slot.data.blendMode === 2) {
+          pmaMul.push(slot);
+        } else {
+          nonPma.push(slot);
         }
       }
+      L._slotCache = {
+        skeleton: sk,
+        setupMul: setupMul,
+        overlayMul: overlayMul,
+        pmaMul: pmaMul,
+        nonPma: nonPma,
+        mulAtts: new Array(pmaMul.length),
+        savedA: new Array(nonPma.length)
+      };
+      return L._slotCache;
+    },
+
+    _drawLayer: function (L) {
+      if (!L || !L.ready || !L.skeleton) return;
+      var cache = Avatar._ensureLayerSlotCache(L);
+      if (!cache) return;
+      var i, slot, att;
+      var setupMul = cache.setupMul;
+      var overlayMul = cache.overlayMul;
+      var pmaMul = cache.pmaMul;
+      var nonPma = cache.nonPma;
+      var mulAtts = cache.mulAtts;
+      var savedA = cache.savedA;
+
+      for (i = 0; i < setupMul.length; i++) {
+        slot = setupMul[i];
+        if (slot.getAttachment()) slot.setAttachment(null);
+      }
+      for (i = 0; i < overlayMul.length; i++) {
+        overlayMul[i].data.blendMode = 0;
+      }
+      var hasMul = false;
+      for (i = 0; i < pmaMul.length; i++) {
+        slot = pmaMul[i];
+        att = slot.getAttachment();
+        mulAtts[i] = att;
+        if (att) {
+          hasMul = true;
+          slot.setAttachment(null);
+        }
+      }
+      var aCount = 0;
       try {
         Avatar._drawSkeleton(L, false);
-        for (i = 0; i < savedMul.length; i++) {
-          if (savedMul[i].att) savedMul[i].slot.setAttachment(savedMul[i].att);
-        }
-        if (savedMul.length) {
-          for (i = 0; i < sk.slots.length; i++) {
-            slot = sk.slots[i];
-            n = (slot.data && slot.data.name) || '';
-            if (slot.data.blendMode === 2 && !Avatar._isSetupMul(n) && !Avatar._isOverlayMul(n)) continue;
-            savedA.push({ slot: slot, a: slot.color.a });
+        if (hasMul) {
+          for (i = 0; i < pmaMul.length; i++) {
+            if (mulAtts[i]) pmaMul[i].setAttachment(mulAtts[i]);
+          }
+          for (i = 0; i < nonPma.length; i++) {
+            slot = nonPma[i];
+            savedA[i] = slot.color.a;
             slot.color.a = 0;
           }
+          aCount = nonPma.length;
           Avatar._drawSkeleton(L, true);
         }
       } finally {
-        for (i = 0; i < savedA.length; i++) savedA[i].slot.color.a = savedA[i].a;
-        for (i = 0; i < savedBlend.length; i++) {
-          savedBlend[i].slot.data.blendMode = savedBlend[i].blend;
-        }
+        for (i = 0; i < aCount; i++) nonPma[i].color.a = savedA[i];
+        for (i = 0; i < overlayMul.length; i++) overlayMul[i].data.blendMode = 2;
       }
     },
 
@@ -3173,7 +3275,7 @@
     _ensureFbo: function () {
       var host = Avatar.host, gl = host && host.gl;
       if (!gl) return false;
-      var w = host.canvas.width, h = host.canvas.height;
+      var w = Math.max(1, host.canvas.width >> 1), h = Math.max(1, host.canvas.height >> 1);
       if (Avatar._fbo && Avatar._fboW === w && Avatar._fboH === h) return true;
       if (Avatar._fbo) {
         gl.deleteFramebuffer(Avatar._fbo);
@@ -3196,7 +3298,12 @@
       if (!ok) { gl.deleteFramebuffer(fbo); gl.deleteTexture(tex); return false; }
       Avatar._fbo = fbo; Avatar._fboTex = tex; Avatar._fboW = w; Avatar._fboH = h;
       if (!Avatar._rimShader) {
-        try { Avatar._rimShader = new spine.Shader(host.ctx, RIM_VS, RIM_FS); }
+        try {
+          Avatar._rimShader = new spine.Shader(host.ctx, RIM_VS, RIM_FS);
+          var prog = Avatar._rimShader.getProgram();
+          Avatar._rimLocPos = prog ? gl.getAttribLocation(prog, 'a_pos') : -1;
+          Avatar._rimLocUv = prog ? gl.getAttribLocation(prog, 'a_uv') : -1;
+        }
         catch (e) { return false; }
       }
       if (!Avatar._quadBuf) {
@@ -3230,14 +3337,14 @@
       gl.bindTexture(gl.TEXTURE_2D, Avatar._fboTex);
       sh.setUniformi('u_texture', 0);
       sh.setUniform2f('u_texel', 1 / Avatar._fboW, 1 / Avatar._fboH);
-      sh.setUniform2f('u_light', Math.cos(rad) * glow, Math.sin(rad) * glow);
+      sh.setUniform2f('u_light', Math.cos(rad) * glow * 0.5, Math.sin(rad) * glow * 0.5);
       sh.setUniform3f('u_rimColor', cr, cg, cb);
       sh.setUniformf('u_rimOpacity', opac);
       sh.setUniformf('u_glowPower', power);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, Avatar._quadBuf);
-      var locP = gl.getAttribLocation(prog, 'a_pos');
-      var locU = gl.getAttribLocation(prog, 'a_uv');
+      var locP = Avatar._rimLocPos >= 0 ? Avatar._rimLocPos : gl.getAttribLocation(prog, 'a_pos');
+      var locU = Avatar._rimLocUv >= 0 ? Avatar._rimLocUv : gl.getAttribLocation(prog, 'a_uv');
       gl.enableVertexAttribArray(locP);
       gl.vertexAttribPointer(locP, 2, gl.FLOAT, false, 16, 0);
       gl.enableVertexAttribArray(locU);
@@ -3256,7 +3363,8 @@
       var light = Avatar._lightCfg();
       var rimOn = !hide && light && light.rimEnabled !== false;
       try {
-        if (Config && Config.section('app').rim === false) rimOn = false;
+        var appCfg = Config && Config.section('app');
+        if (appCfg.rim === false || appCfg.perfMode === 'eco') rimOn = false;
       } catch (e) {}
       /* Warm floor clear color: normal scenes' far_bg mesh covers the whole
          window so this never shows; only 隠れ家前's 1693u parallax gap

@@ -48,8 +48,8 @@
       for (var i = 0; i < OVS.length; i++) {
         if (visible(document.getElementById(OVS[i]))) return closeOverlay(OVS[i]);
       }
-      /* 3. bottom sheets (mode / inventory / status / npc / language) */
-      var SHEETS = ['sheet-mode', 'sheet-inv', 'sheet-status', 'sheet-npc', 'sheet-lang'];
+      /* 3. bottom sheets (mode / inventory / status / npc / language / engine) */
+      var SHEETS = ['sheet-mode', 'sheet-inv', 'sheet-status', 'sheet-npc', 'sheet-lang', 'sheet-engine'];
       for (var j = 0; j < SHEETS.length; j++) {
         var s = document.getElementById(SHEETS[j]);
         if (visible(s)) { s.classList.add('hidden'); return true; }

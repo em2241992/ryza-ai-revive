@@ -76,7 +76,90 @@
     return !m || !!PLACEHOLDER_MODELS[m];
   }
 
-  function persona() {
+  function resolveLlm(llm) {
+    llm = llm || {};
+    if (typeof window !== 'undefined' && window.Providers &&
+        typeof Providers.llmCredentials === 'function') {
+      return Providers.llmCredentials(llm);
+    }
+    var prov = llm.provider || 'openai';
+    if (prov === 'litertlm') {
+      var lp = String(llm.litertModelPath || '').trim();
+      var lbase = lp ? lp.replace(/\\/g, '/').split('/').pop() : '';
+      return {
+        id: 'litertlm',
+        capabilities: { local: true, streaming: true, thinking: false, onDevice: true },
+        mode: llm.litertMode || 'auto',
+        baseUrl: llm.litertBaseUrl || 'http://127.0.0.1:8080/v1',
+        apiKey: '',
+        model: String(llm.litertModel || lbase || '').trim(),
+        modelPath: lp,
+        bundlePath: '',
+        backend: llm.litertBackend || 'npu',
+        soc: '',
+        defaultContext: 4096
+      };
+    }
+    if (prov === 'qnn_geniex') {
+      var qmode = llm.qnnMode || 'auto';
+      var qurl = llm.qnnBaseUrl || 'http://127.0.0.1:18181/v1';
+      if (qmode === 'genie_service' && (!llm.qnnBaseUrl || llm.qnnBaseUrl === 'http://127.0.0.1:18181/v1')) {
+        qurl = 'http://127.0.0.1:8910/v1';
+      }
+      var qp = String(llm.qnnBundlePath || '').trim();
+      var qbase = qp ? qp.replace(/\\/g, '/').split('/').pop() : '';
+      return {
+        id: 'qnn_geniex',
+        capabilities: { local: true, streaming: true, thinking: false, onDevice: true },
+        mode: qmode,
+        baseUrl: qurl,
+        apiKey: '',
+        model: String(llm.qnnModel || qbase || '').trim(),
+        modelPath: '',
+        bundlePath: qp,
+        backend: llm.qnnBackend || 'qnn-htp',
+        soc: llm.qnnSoc || 'auto',
+        defaultContext: 4096
+      };
+    }
+    return {
+      id: 'openai',
+      capabilities: { local: false, streaming: true, thinking: true, onDevice: false },
+      mode: '',
+      baseUrl: llm.baseUrl || '',
+      apiKey: llm.apiKey || '',
+      model: llm.model || '',
+      modelPath: '',
+      bundlePath: '',
+      backend: '',
+      soc: '',
+      defaultContext: 0
+    };
+  }
+
+  function useNativeBridge(cred) {
+    if (!cred || !cred.capabilities || !cred.capabilities.onDevice) return false;
+    if (cred.mode === 'http' || cred.mode === 'geniex' || cred.mode === 'genie_service') return false;
+    return typeof window !== 'undefined' && !!(window.RyzaLocalLlm &&
+      typeof window.RyzaLocalLlm.isAvailable === 'function' &&
+      window.RyzaLocalLlm.isAvailable(cred.id));
+  }
+
+  function llmEndpoint(cred, path) {
+    if (useNativeBridge(cred)) return '/_local_llm' + path;
+    return localProxy(upstreamUrl(cred.baseUrl, path));
+  }
+
+  function useCompactPrompt(llm) {
+    llm = llm || (typeof Config !== 'undefined' && Config.section ? Config.section('llm') : {}) || {};
+    var pref = llm.compactPrompt || 'auto';
+    if (pref === 'on') return true;
+    if (pref === 'off') return false;
+    var cred = resolveLlm(llm);
+    return !!(cred && cred.capabilities && cred.capabilities.onDevice);
+  }
+
+  function persona(compact) {
     var c = Config.section('chara'), p = Config.section('profile');
     var lines = [];
     /* A non-empty override replaces the built-in Ryza character block only.
@@ -87,6 +170,8 @@
     var override = (c.systemPromptOverride || '').trim();
     if (override) {
       lines.push(override);
+    } else if (compact) {
+      lines.push('あなたは『ライザ』（ライザリン・シュタウト）。一人称「あたし」、相手「' + (c.callMe || '君') + '」。明るく前向きな錬金術士。');
     } else {
       lines.push('あなたは『ライザ』（ライザリン・シュタウト）です。');
       lines.push('');
@@ -99,8 +184,10 @@
     if (c.likes) lines.push('- 好きなもの：' + c.likes);
     if (c.dislikes) lines.push('- 苦手なもの：' + c.dislikes);
     if (c.situation) lines.push('- 今の状況：' + c.situation);
-    lines.push('- 参考になる実際の言い回し：');
-    STYLE_SAMPLES.forEach(function (s) { lines.push('  - ' + s); });
+    if (!compact) {
+      lines.push('- 参考になる実際の言い回し：');
+      STYLE_SAMPLES.forEach(function (s) { lines.push('  - ' + s); });
+    }
 
     var prof = [];
     if (p.appearance) prof.push('見た目：' + p.appearance);
@@ -186,11 +273,14 @@
   /* Static prefix (persona + protocol). Must not include per-turn facts so
      OpenAI/Claude/vLLM prefix-cache can reuse it across turns. */
   function staticPrompt(mode, style, outLang, hasRpg) {
-    var L = [persona()];
+    var compact = useCompactPrompt();
+    var L = [persona(compact)];
     L.push('');
     L.push('## 出力言語（厳守）');
     if (!outLang || outLang === 'ja') {
       L.push('日本語で話すこと。');
+    } else if (compact) {
+      L.push('本文は必ず「' + langName(outLang) + '」。先頭タグと<state>は英語キー。');
     } else {
       L.push('セリフ本文は必ず「' + langName(outLang) + '」で書くこと（ライザらしい元気な口調を' + langName(outLang) + 'でも維持）。');
       L.push('地名や人名は' + langName(outLang) + '表記を基本に、必要なら日本語を併記してよい。');
@@ -200,7 +290,7 @@
     L.push('## 今回の会話モード');
     L.push(MODES[mode] || MODES.chat);
     if (style === 'text') {
-      L.push('音声では読み上げないので、少し長めに書いてもよい。');
+      L.push(compact ? '文字のみ、適度な長さで。' : '音声では読み上げないので、少し長めに書いてもよい。');
     } else {
       L.push('音声で読み上げる。短く、話し言葉だけで書く。');
     }
@@ -210,16 +300,21 @@
     L.push('毎ターン1行目から書く。変わる欄だけ直す。');
     L.push('emotion: ' + EMOTIONS.join(' '));
     L.push('attitude: ' + ATTITUDES.join(' '));
-    L.push('undress: on=脱いだ / off=着た。断るなら値を変えない。セリフで脱いだ/着たなら必ず合わせる。');
-    L.push('stage: 移動なら一覧のidか地名。寝るなら sleep。');
+    L.push(compact
+      ? 'undress: on/off。stage: 移動先id/sleep。'
+      : 'undress: on=脱いだ / off=着た。断るなら値を変えない。セリフで脱いだ/着たなら必ず合わせる。\nstage: 移動なら一覧のidか地名。寝るなら sleep。');
     if (llmDrivesClock()) {
       L.push('tod: 時を進めるなら mor|aft|eve|ngt か +N時間。');
     }
     if (hasRpg) {
-      L.push('荷物・金・経験・クエスト・記憶が動いたときだけ末尾に <state>：');
-      L.push('<state>{"stamina_delta":-2,"exp_delta":10,"money_delta":50,"inventory_added":[{"id":"emeralia","count":1}],"quest":{"step_add":1}}</state>');
-      L.push('key: stamina_delta exp_delta money_delta inventory_added|removed ryza_inventory_* memory_add quest{step_add,complete}');
-      L.push('素材を手に入れたら inventory_added に入れる（採取クエストは個数で自動に進む）。寝るときは <state> ではなく stage: sleep。');
+      if (compact) {
+        L.push('変化時のみ末尾に <state>{"stamina_delta":-2,"exp_delta":10,"money_delta":50,"inventory_added":[{"id":"emeralia","count":1}],"quest":{"step_add":1}}</state>');
+      } else {
+        L.push('荷物・金・経験・クエスト・記憶が動いたときだけ末尾に <state>：');
+        L.push('<state>{"stamina_delta":-2,"exp_delta":10,"money_delta":50,"inventory_added":[{"id":"emeralia","count":1}],"quest":{"step_add":1}}</state>');
+        L.push('key: stamina_delta exp_delta money_delta inventory_added|removed ryza_inventory_* memory_add quest{step_add,complete}');
+        L.push('素材を手に入れたら inventory_added に入れる（採取クエストは個数で自動に進む）。寝るときは <state> ではなく stage: sleep。');
+      }
     }
     return L.join('\n');
   }
@@ -536,6 +631,116 @@
         try { j = JSON.parse(xhr.responseText); } catch (e) {}
         if (xhrJsonOk(xhr, j)) resolve(j);
         else reject(new Error(apiErrorMessage(j, xhr.status, xhr.responseText)));
+      };
+      xhr.onerror = function () { untrack(); reject(transportError('net')); };
+      xhr.ontimeout = function () { untrack(); reject(transportError('timeout')); };
+      xhr.onabort = function () { untrack(); reject(staleError()); };
+      if (tracked) _inflight = { xhr: xhr, epoch: epoch };
+      xhr.send(JSON.stringify(body));
+    });
+  }
+
+  function streamPreviewText(raw) {
+    var s = String(raw || '').replace(/^\uFEFF/, '').replace(/^\s+/, '');
+    s = s.replace(/^<think\b[^>]*>[\s\S]*?(?:<\/think>\s*|$)/i, '');
+    s = s.replace(/^<reasoning\b[^>]*>[\s\S]*?(?:<\/reasoning>\s*|$)/i, '');
+    if (s.charAt(0) === '[') {
+      var close = s.indexOf(']');
+      if (close === -1) return '';
+      var tag = s.slice(1, close);
+      if (isMachineTag(tag)) {
+        s = s.slice(close + 1).replace(/^\s+/, '');
+      }
+    }
+    var st = s.search(/<state\b/i);
+    if (st >= 0) s = s.slice(0, st);
+    return s.replace(/\s+$/, '');
+  }
+
+  function requestChatStream(url, body, apiKey, timeoutMs, epoch, onDelta) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      var tracked = (epoch != null);
+      function untrack() { if (tracked && _inflight && _inflight.xhr === xhr) _inflight = null; }
+      var seenLen = 0, lineBuf = '', fullText = '', sawSse = false, lastPreview = '';
+      var t0 = Date.now(), firstDeltaAt = 0, streamMeta = null;
+
+      function consumeChunk(chunk) {
+        if (!chunk) return;
+        lineBuf += chunk;
+        var lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop();
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i].trim();
+          if (!line || line.indexOf('data:') !== 0) continue;
+          var data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          sawSse = true;
+          try {
+            var ev = JSON.parse(data);
+            if (ev && ev._meta && typeof ev._meta === 'object') {
+              streamMeta = Object.assign(streamMeta || {}, ev._meta);
+            }
+            var c0 = ev && ev.choices && ev.choices[0];
+            var piece = '';
+            if (c0 && c0.delta && typeof c0.delta.content === 'string') piece = c0.delta.content;
+            else if (c0 && c0.message && typeof c0.message.content === 'string') piece = c0.message.content;
+            else if (typeof ev.content === 'string') piece = ev.content;
+            if (piece) {
+              if (!firstDeltaAt) firstDeltaAt = Date.now();
+              fullText += piece;
+              var prev = streamPreviewText(fullText);
+              if (prev && prev !== lastPreview) {
+                lastPreview = prev;
+                try { onDelta(prev); } catch (e) {}
+              }
+            }
+          } catch (e) {}
+        }
+      }
+
+      xhr.open('POST', url, true);
+      xhr.timeout = timeoutMs || 120000;
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      if (apiKey) {
+        xhr.setRequestHeader('Authorization', 'Bearer ' + apiKey);
+        xhr.setRequestHeader('api-key', apiKey);
+      }
+      xhr.onprogress = function () {
+        var txt = xhr.responseText || '';
+        if (txt.length > seenLen) {
+          consumeChunk(txt.slice(seenLen));
+          seenLen = txt.length;
+        }
+      };
+      xhr.onload = function () {
+        untrack();
+        var txt = xhr.responseText || '';
+        if (txt.length > seenLen) {
+          consumeChunk(txt.slice(seenLen));
+          seenLen = txt.length;
+        }
+        if (lineBuf) consumeChunk('\n');
+        var totalMs = Math.max(1, Date.now() - t0);
+        if (xhr.status >= 200 && xhr.status < 300 && (sawSse || fullText)) {
+          resolve({
+            choices: [{ message: { content: fullText } }],
+            _streamed: true,
+            _meta: Object.assign({}, streamMeta || {}, {
+              ttftMs: firstDeltaAt ? Math.max(1, firstDeltaAt - t0) : totalMs,
+              totalMs: totalMs
+            })
+          });
+          return;
+        }
+        var j = null;
+        try { j = JSON.parse(txt); } catch (e) {}
+        if (xhrJsonOk(xhr, j)) {
+          if (streamMeta || !j._meta) j._meta = Object.assign({}, streamMeta || {}, j._meta || {}, { totalMs: totalMs });
+          resolve(j);
+        } else {
+          reject(new Error(apiErrorMessage(j, xhr.status, txt)));
+        }
       };
       xhr.onerror = function () { untrack(); reject(transportError('net')); };
       xhr.ontimeout = function () { untrack(); reject(transportError('timeout')); };
@@ -973,6 +1178,8 @@
     if (/gpt-3\.5/.test(id)) return 16385;
     if (/claude/.test(id)) return 200000;
     if (/gemini/.test(id)) return 128000;
+    if (/gemma-?4|gemma-?3|gemma-?2/.test(id)) return 8192;
+    if (/gemma|litert|genie|qnn|phi-?3|phi-?4|llama-?3\.2/.test(id)) return 4096;
     if (/deepseek/.test(id)) return 65536;
     if (/qwen3|qwen2\.5|qwen2/.test(id)) return 32768;
     if (/qwen/.test(id)) return 32768;
@@ -1154,8 +1361,13 @@
   }
 
   function attachThinking(body, llm, meta) {
+    var cred = resolveLlm(llm);
+    var stylePref = (llm && llm.thinkingStyle) || 'auto';
     var mode = (llm && llm.thinking) || 'auto';
-    var id = String((llm && llm.model) || (body && body.model) || (meta && meta.id) || '');
+    if (cred.capabilities && cred.capabilities.onDevice && stylePref === 'auto' && mode !== 'on') {
+      return body;
+    }
+    var id = String((cred && cred.model) || (llm && llm.model) || (body && body.model) || (meta && meta.id) || '');
     var style = detectThinkingStyle(llm, meta, id);
     var wanted = normalizeEffort(llm && llm.thinkingEffort);
     if (mode === 'off') wanted = 'off';
@@ -1204,13 +1416,61 @@
 
   var _modelMeta = null;
 
+  var _warmupState = {
+    status: 'idle',
+    key: '',
+    provider: '',
+    model: '',
+    backend: '',
+    fallbackFrom: '',
+    latencyMs: 0,
+    coldMs: 0,
+    prefillMs: 0,
+    prefilled: false,
+    at: 0,
+    expiresAt: 0,
+    detail: ''
+  };
+  var _warmupInflight = null;
+  var _warmupListeners = [];
+  var _lastMetrics = null;
+  var _metricsListeners = [];
+
+  function _recordMetrics(m) {
+    _lastMetrics = m ? Object.assign({}, m) : null;
+    var snap = _lastMetrics ? Object.assign({}, _lastMetrics) : null;
+    _metricsListeners.slice().forEach(function (fn) {
+      try { fn(snap); } catch (e) {}
+    });
+    return snap;
+  }
+
+  function _setWarmupState(patch) {
+    var k;
+    for (k in patch) {
+      if (Object.prototype.hasOwnProperty.call(patch, k)) _warmupState[k] = patch[k];
+    }
+    var snap = Object.assign({}, _warmupState);
+    _warmupListeners.slice().forEach(function (fn) {
+      try { fn(snap); } catch (e) {}
+    });
+    return snap;
+  }
+
+  function _loopbackOrigin() {
+    return typeof location !== 'undefined' &&
+      /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(location.origin || ''));
+  }
+
   function resolvedContext(llm) {
+    var cred = resolveLlm(llm);
     var n = Number(llm && llm.contextWindow);
     if (n > 1024) return Math.floor(n);
-    if (_modelMeta && _modelMeta.id === (llm && llm.model) && _modelMeta.context > 1024) {
+    var mid = cred.model || (llm && llm.model);
+    if (_modelMeta && _modelMeta.id === mid && _modelMeta.context > 1024) {
       return _modelMeta.context;
     }
-    return guessContext(llm && llm.model) || 32768;
+    return guessContext(mid) || cred.defaultContext || 32768;
   }
 
   var Api = {
@@ -1238,6 +1498,8 @@
        the protocol layer never reads the render layer. */
     setScreenState: function (fn) { _screenState = (typeof fn === 'function') ? fn : null; },
     resolvedContext: function () { return resolvedContext(Config.section('llm')); },
+    _resolveLlm: resolveLlm,
+    _useCompactPrompt: useCompactPrompt,
     /* test seam: which calls get rewritten onto the same-origin /_proxy
        (nsfw_intent_regression asserts serve.py + ryza://app both route) */
     _localProxy: localProxy,
@@ -1282,16 +1544,24 @@
         return Promise.resolve(text);
       }
       var llm = Config.section('llm');
-      if (!llm.apiKey) return Promise.resolve(text);
-      return request(localProxy(upstreamUrl(llm.baseUrl, '/chat/completions')), {
-        model: llm.model,
+      if (!Config.llmReady()) return Promise.resolve(text);
+      var cred = resolveLlm(llm);
+      var body = {
+        model: cred.model || 'local-model',
         messages: [
           { role: 'system', content: 'You are a translator for a Japanese anime game character (Ryza, cheerful young alchemist). Translate her line into ' + langName(toLang) + ', keeping the playful spoken tone, first-person feel and emotion. Output ONLY the translated line — no quotes, notes or tags.' },
           { role: 'user', content: text }
         ],
         temperature: 0.3,
         max_tokens: Math.max(80, (llm.maxTokens || 400))
-      }, llm.apiKey, 60000).then(function (j) {
+      };
+      if (useNativeBridge(cred)) {
+        body._local = {
+          provider: cred.id, modelPath: cred.modelPath,
+          bundlePath: cred.bundlePath, backend: cred.backend, soc: cred.soc
+        };
+      }
+      return request(llmEndpoint(cred, '/chat/completions'), body, cred.apiKey, 60000).then(function (j) {
         var c = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
         return (c && String(c).trim()) || text;
       }).catch(function () { return text; });
@@ -1307,9 +1577,61 @@
     isStale: function (e) { return e !== _epoch; },
     abortInflight: abortInflight,
 
+    stopGeneration: function () {
+      _epoch++;
+      abortInflight('user_stop');
+      try {
+        var llm = Config.section('llm') || {};
+        var cred = resolveLlm(llm);
+        if (_loopbackOrigin() && useNativeBridge(cred)) {
+          request('/_local_llm/cancel', {}, '', 2000).catch(function () {});
+        }
+      } catch (e) {}
+      return true;
+    },
+
+    lastMetrics: function () {
+      return _lastMetrics ? Object.assign({}, _lastMetrics) : null;
+    },
+
+    onMetrics: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      _metricsListeners.push(fn);
+      return function () {
+        var i = _metricsListeners.indexOf(fn);
+        if (i >= 0) _metricsListeners.splice(i, 1);
+      };
+    },
+
+    syncNativePrefs: function () {
+      try {
+        var llm = (window.Config && Config.section('llm')) || {};
+        if (typeof window !== 'undefined' && window.RyzaLocalLlm &&
+            typeof window.RyzaLocalLlm.setPrefs === 'function') {
+          window.RyzaLocalLlm.setPrefs(JSON.stringify({
+            importMode: llm.localImportMode || 'auto',
+            autoUnloadLowMem: llm.autoUnloadLowMem !== false,
+            autoBackendFallback: llm.autoBackendFallback !== false,
+            validateQnnBundle: llm.validateQnnBundle !== false
+          }));
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    },
+
+    validateQnnBundle: function (path) {
+      var p = String(path || '').trim();
+      if (!p) return Promise.resolve({ ok: true, valid: false, detail: 'empty path' });
+      if (!_loopbackOrigin()) return Promise.resolve({ ok: false, valid: false, detail: 'no local server' });
+      return request('/_local_llm/validate', { path: p }, '', 5000)
+        .catch(function (e) { return { ok: false, valid: false, detail: (e && e.message) || 'validation failed' }; });
+    },
+
     chat: function (history, userText, opts) {
       var llm = Config.section('llm');
       if (!Config.llmReady()) return Promise.reject(new Error('NO_KEY'));
+      var cred = resolveLlm(llm);
       opts = opts || {};
       /* A side call (dynamically generated quest text, the settings "test LLM"
          button) must not allocate an epoch. Allocating one aborted whatever the
@@ -1356,19 +1678,64 @@
       if (used > budget * 0.85) {
         try { if (window.Memory) Memory.notifyPressure(); } catch (e) {}
       }
+      var modelId = cred.model || 'local-model';
       var body = {
-        model: llm.model, messages: pack(hist),
+        model: modelId, messages: pack(hist),
         temperature: Number(llm.temperature) || 0.9,
         max_tokens: Number(llm.maxTokens) || 400
       };
-      attachThinking(body, llm, _modelMeta && _modelMeta.id === llm.model ? _modelMeta : null);
-      return request(localProxy(upstreamUrl(llm.baseUrl, '/chat/completions')),
-                     body, llm.apiKey, undefined, epoch == null ? undefined : epoch).then(function (j) {
+      attachThinking(body, llm, _modelMeta && _modelMeta.id === modelId ? _modelMeta : null);
+      var native = useNativeBridge(cred);
+      var useStream = typeof opts.onDelta === 'function' && llm.stream !== false && (!native || llm.nativeStream !== false);
+      if (native) {
+        body._local = {
+          provider: cred.id, modelPath: cred.modelPath,
+          bundlePath: cred.bundlePath, backend: cred.backend, soc: cred.soc,
+          autoFallback: llm.autoBackendFallback !== false,
+          stream: useStream
+        };
+      }
+      var url = llmEndpoint(cred, '/chat/completions');
+      var t0 = Date.now();
+      if (useStream) body.stream = true;
+      var req = useStream
+        ? requestChatStream(url, body, cred.apiKey, undefined, epoch == null ? undefined : epoch, opts.onDelta)
+        : request(url, body, cred.apiKey, undefined, epoch == null ? undefined : epoch);
+      return req.then(function (j) {
         /* Interrupted / superseded while the request was in flight: the reply
            must not reach the caller at all (no history push, no face change,
            no speech). */
         if (epoch != null && Api.isStale(epoch)) throw staleError();
-        return parseTaggedReply(choiceText(j));
+        var rawText = choiceText(j);
+        var parsed = parseTaggedReply(rawText);
+        if (j && j._streamed) parsed.streamed = true;
+        var totalMs = Math.max(1, (j && j._meta && Number(j._meta.totalMs)) || (Date.now() - t0));
+        var ttftMs = (j && j._meta && Number(j._meta.ttftMs)) || totalMs;
+        var estTokens = Math.max(1, Math.round(String(rawText || '').length / 3));
+        var tokPerSec = Number(((estTokens / totalMs) * 1000).toFixed(1));
+        var usedBackend = (j && j._meta && j._meta.backend) || cred.backend || '';
+        var fallbackFrom = (j && j._meta && j._meta.fallbackFrom) || '';
+        parsed.metrics = _recordMetrics({
+          provider: cred.id,
+          model: modelId,
+          backend: usedBackend,
+          fallbackFrom: fallbackFrom,
+          ttftMs: ttftMs,
+          totalMs: totalMs,
+          tokens: estTokens,
+          tokPerSec: tokPerSec,
+          streamed: !!(j && j._streamed),
+          at: Date.now()
+        });
+        if (_warmupState.status === 'warm' && _warmupState.provider === cred.id) {
+          var ka = Math.max(0, Number(llm.keepAliveSec != null ? llm.keepAliveSec : 300) || 0);
+          _setWarmupState({
+            backend: usedBackend || _warmupState.backend,
+            fallbackFrom: fallbackFrom || _warmupState.fallbackFrom,
+            expiresAt: ka > 0 ? (Date.now() + ka * 1000) : 0
+          });
+        }
+        return parsed;
       });
     },
 
@@ -1377,15 +1744,23 @@
       opts = opts || {};
       var llm = Config.section('llm');
       if (!Config.llmReady()) return Promise.reject(new Error('NO_KEY'));
-      return request(localProxy(upstreamUrl(llm.baseUrl, '/chat/completions')), {
-        model: llm.model,
+      var cred = resolveLlm(llm);
+      var body = {
+        model: cred.model || 'local-model',
         messages: [
           { role: 'system', content: String(system || '') },
           { role: 'user', content: String(user || '') }
         ],
         temperature: opts.temperature != null ? opts.temperature : 0.2,
         max_tokens: opts.maxTokens || 280
-      }, llm.apiKey, opts.timeout || 60000).then(function (j) {
+      };
+      if (useNativeBridge(cred)) {
+        body._local = {
+          provider: cred.id, modelPath: cred.modelPath,
+          bundlePath: cred.bundlePath, backend: cred.backend, soc: cred.soc
+        };
+      }
+      return request(llmEndpoint(cred, '/chat/completions'), body, cred.apiKey, opts.timeout || 60000).then(function (j) {
         return String(choiceText(j) || '').trim();
       });
     },
@@ -1393,8 +1768,10 @@
     listModels: function () {
       var llm = Config.section('llm');
       if (!Config.llmReady()) return Promise.reject(new Error('NO_KEY'));
-      if (!llm.baseUrl) return Promise.reject(new Error('NO_URL'));
-      return requestGet(localProxy(upstreamUrl(llm.baseUrl, '/models')), llm.apiKey, 20000)
+      var cred = resolveLlm(llm);
+      var native = useNativeBridge(cred);
+      if (!native && !cred.baseUrl) return Promise.reject(new Error('NO_URL'));
+      return requestGet(llmEndpoint(cred, '/models'), cred.apiKey, 20000)
         .then(function (j) {
           var raw = (j && (j.data || j.models || j.data && j.data.data)) || [];
           if (!Array.isArray(raw)) raw = [];
@@ -1404,9 +1781,334 @@
             if (e) out.push(e);
           });
           out.sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
-          var cur = out.filter(function (e) { return e.id === llm.model; })[0];
+          var cur = out.filter(function (e) { return e.id === cred.model; })[0];
           _modelMeta = cur || (out[0] || null);
           return out;
+        });
+    },
+
+    /* Probe on-device runtime (Android native bridge / dev server) + configured
+       endpoint so Settings can report SoC, QNN HTP, and live local ports. */
+    probeLocalLlm: function (providerId) {
+      var llm = Config.section('llm') || {};
+      var probeCfg = Object.assign({}, llm);
+      if (providerId) probeCfg.provider = providerId;
+      var cred = resolveLlm(probeCfg);
+      var t0 = Date.now();
+      var hw = null;
+      try {
+        if (typeof window !== 'undefined' && window.RyzaLocalLlm &&
+            typeof window.RyzaLocalLlm.getHardwareInfo === 'function') {
+          hw = JSON.parse(window.RyzaLocalLlm.getHardwareInfo());
+        }
+      } catch (e) {}
+
+      var statusUrl = '/_local_llm/status';
+      var statusP = (typeof fetch === 'function' && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(location && location.origin || '')))
+        ? fetch(statusUrl).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        : Promise.resolve(null);
+
+      var modelsP = cred.baseUrl
+        ? requestGet(localProxy(upstreamUrl(cred.baseUrl, '/models')), cred.apiKey, 4000)
+            .then(function (j) {
+              var raw = (j && (j.data || j.models)) || [];
+              return Array.isArray(raw) ? raw.map(parseModelEntry).filter(Boolean) : [];
+            })
+            .catch(function () { return null; })
+        : Promise.resolve(null);
+
+      return Promise.all([statusP, modelsP]).then(function (res) {
+        var st = res[0];
+        var models = res[1];
+        var info = (st && st.hardware) || hw || null;
+        return {
+          ok: !!(models || (info && (info.litertSdkPresent || info.geniexSdkPresent || info.qnnHtpDetected))),
+          reachable: !!models,
+          provider: cred.id,
+          baseUrl: cred.baseUrl,
+          backend: cred.backend,
+          hardware: info,
+          servers: (st && st.servers) || null,
+          models: models || [],
+          latencyMs: Date.now() - t0
+        };
+      });
+    },
+
+    warmupState: function () {
+      return Object.assign({}, _warmupState);
+    },
+
+    onWarmupState: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      _warmupListeners.push(fn);
+      return function () {
+        var i = _warmupListeners.indexOf(fn);
+        if (i >= 0) _warmupListeners.splice(i, 1);
+      };
+    },
+
+    warmupLlm: function (opts) {
+      opts = opts || {};
+      var llm = Config.section('llm') || {};
+      if (!Config.llmReady()) {
+        _setWarmupState({ status: 'idle', detail: '' });
+        return Promise.reject(new Error('NO_KEY'));
+      }
+      var cred = resolveLlm(llm);
+      var key = [cred.id, cred.mode, cred.baseUrl, cred.model,
+                 cred.modelPath, cred.bundlePath, cred.backend].join('|');
+      if (!opts.force && _warmupState.status === 'warm' && _warmupState.key === key) {
+        return Promise.resolve(Api.warmupState());
+      }
+      if (!opts.force && _warmupInflight && _warmupInflight.key === key) {
+        return _warmupInflight.promise;
+      }
+
+      var st = (typeof Config.section === 'function' && Config.section('state')) || {};
+      var outLang = opts.lang || Api.replyLang();
+      var doPrefill = llm.warmupPrefill !== false;
+      var prefillSys = doPrefill ? staticPrompt(st.mode || 'chat', st.style || 'voice', outLang, false) : '';
+      var t0 = Date.now();
+      var native = useNativeBridge(cred);
+      var keepSec = Math.max(0, Number(llm.keepAliveSec != null ? llm.keepAliveSec : 300) || 0);
+
+      _setWarmupState({
+        status: 'warming',
+        key: key,
+        provider: cred.id,
+        model: cred.model || '',
+        backend: cred.backend || '',
+        fallbackFrom: '',
+        expiresAt: 0,
+        detail: ''
+      });
+
+      var p;
+      if (native) {
+        p = request('/_local_llm/warmup', {
+          provider: cred.id,
+          model: cred.model || '',
+          modelPath: cred.modelPath || '',
+          bundlePath: cred.bundlePath || '',
+          backend: cred.backend || '',
+          soc: cred.soc || 'auto',
+          autoFallback: llm.autoBackendFallback !== false,
+          keepAliveSec: keepSec,
+          prefillPrompt: prefillSys
+        }, '', 60000).then(function (j) {
+          var now = Date.now();
+          return _setWarmupState({
+            status: 'warm',
+            key: key,
+            provider: cred.id,
+            model: (j && j.model) || cred.model || '',
+            backend: (j && j.backend) || cred.backend || '',
+            fallbackFrom: (j && j.fallbackFrom) || '',
+            latencyMs: (j && Number(j.totalMs)) || (now - t0),
+            coldMs: (j && Number(j.coldMs)) || 0,
+            prefillMs: (j && Number(j.prefillMs)) || 0,
+            prefilled: !!(j && j.prefilled) || !!prefillSys,
+            at: now,
+            expiresAt: keepSec > 0 ? (now + keepSec * 1000) : 0,
+            detail: (j && j.detail) || ''
+          });
+        });
+      } else {
+        if (!cred.baseUrl) {
+          var noUrlErr = new Error('NO_URL');
+          _setWarmupState({ status: 'error', detail: noUrlErr.message });
+          return Promise.reject(noUrlErr);
+        }
+        var resolveModelP = cred.model
+          ? Promise.resolve(cred.model)
+          : requestGet(localProxy(upstreamUrl(cred.baseUrl, '/models')), cred.apiKey, 5000)
+              .then(function (j) {
+                var raw = (j && (j.data || j.models)) || [];
+                var first = Array.isArray(raw) && raw[0] ? parseModelEntry(raw[0]) : null;
+                return (first && first.id) || 'local-model';
+              })
+              .catch(function () { return 'local-model'; });
+
+        p = resolveModelP.then(function (modelId) {
+          var msgs = prefillSys
+            ? [{ role: 'system', content: prefillSys }, { role: 'user', content: 'ok' }]
+            : [{ role: 'user', content: 'ping' }];
+          return request(localProxy(upstreamUrl(cred.baseUrl, '/chat/completions')), {
+            model: modelId,
+            messages: msgs,
+            max_tokens: 1,
+            temperature: 0
+          }, cred.apiKey, 45000).then(function () {
+            var now = Date.now();
+            return _setWarmupState({
+              status: 'warm',
+              key: key,
+              provider: cred.id,
+              model: modelId,
+              backend: cred.backend || '',
+              fallbackFrom: '',
+              latencyMs: now - t0,
+              coldMs: 0,
+              prefillMs: now - t0,
+              prefilled: !!prefillSys,
+              at: now,
+              expiresAt: keepSec > 0 ? (now + keepSec * 1000) : 0,
+              detail: ''
+            });
+          });
+        });
+      }
+
+      var wrapped = p.then(function (res) {
+        if (_warmupInflight && _warmupInflight.promise === wrapped) _warmupInflight = null;
+        return res;
+      }, function (err) {
+        if (_warmupInflight && _warmupInflight.promise === wrapped) _warmupInflight = null;
+        _setWarmupState({
+          status: 'error',
+          key: key,
+          provider: cred.id,
+          model: cred.model || '',
+          backend: cred.backend || '',
+          latencyMs: Date.now() - t0,
+          at: Date.now(),
+          detail: (err && err.message) || String(err || 'warmup failed')
+        });
+        throw err;
+      });
+      _warmupInflight = { key: key, promise: wrapped };
+      return wrapped;
+    },
+
+    unloadLocalLlm: function () {
+      _warmupInflight = null;
+      var p = _loopbackOrigin()
+        ? request('/_local_llm/unload', {}, '', 5000).catch(function () { return { ok: true }; })
+        : Promise.resolve({ ok: true });
+      return p.then(function () {
+        _setWarmupState({
+          status: 'idle',
+          key: '',
+          fallbackFrom: '',
+          latencyMs: 0,
+          coldMs: 0,
+          prefillMs: 0,
+          prefilled: false,
+          expiresAt: 0,
+          detail: ''
+        });
+        return { ok: true };
+      });
+    },
+
+    listLocalModels: function () {
+      var saved = ((Config.section('llm') || {}).localModels || []).slice();
+      var serverP = _loopbackOrigin()
+        ? requestGet('/_local_llm/models', '', 4000)
+            .then(function (j) { return (j && Array.isArray(j.data)) ? j.data : []; })
+            .catch(function () { return []; })
+        : Promise.resolve([]);
+      return serverP.then(function (srv) {
+        var out = [], seen = {};
+        function add(item) {
+          if (!item) return;
+          var key = item.path || ((item.baseUrl || '') + '#' + (item.id || item.name || ''));
+          if (!key || seen[key]) return;
+          seen[key] = 1;
+          out.push(item);
+        }
+        srv.forEach(add);
+        saved.forEach(add);
+        return out;
+      });
+    },
+
+    uploadLocalModel: function (file, meta, onProgress) {
+      meta = meta || {};
+      if (!file || !file.name) return Promise.reject(new Error('NO_FILE'));
+      if (!_loopbackOrigin()) return Promise.reject(new Error('NO_LOCAL_SERVER'));
+      var url = '/_local_llm/upload?name=' + encodeURIComponent(file.name) +
+                '&provider=' + encodeURIComponent(meta.provider || 'litertlm');
+      return new Promise(function (resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.timeout = 600000;
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        if (xhr.upload && typeof onProgress === 'function') {
+          xhr.upload.onprogress = function (ev) {
+            var total = (ev && ev.lengthComputable && ev.total) ? ev.total : (file.size || 0);
+            var loaded = (ev && ev.loaded) || 0;
+            var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+            try { onProgress({ loaded: loaded, total: total, pct: pct }); } catch (e) {}
+          };
+        }
+        xhr.onload = function () {
+          var j = null;
+          try { j = JSON.parse(xhr.responseText); } catch (e) {}
+          if (xhrJsonOk(xhr, j)) resolve(j);
+          else reject(new Error(apiErrorMessage(j, xhr.status, xhr.responseText)));
+        };
+        xhr.onerror = function () { reject(transportError('net')); };
+        xhr.ontimeout = function () { reject(transportError('timeout')); };
+        xhr.send(file);
+      });
+    },
+
+    deleteLocalModel: function (name) {
+      if (!_loopbackOrigin() || !name) return Promise.resolve({ ok: true });
+      return request('/_local_llm/delete', { name: name }, '', 5000).catch(function () { return { ok: false }; });
+    },
+
+    connectLocalEndpoint: function (opts) {
+      opts = opts || {};
+      var prov = opts.provider || (Config.section('llm') || {}).provider || 'qnn_geniex';
+      var baseUrl = String(opts.baseUrl || '').trim();
+      if (!baseUrl) {
+        baseUrl = prov === 'litertlm' ? 'http://127.0.0.1:8080/v1'
+                : (prov === 'qnn_geniex'
+                    ? (opts.mode === 'genie_service' ? 'http://127.0.0.1:8910/v1' : 'http://127.0.0.1:18181/v1')
+                    : 'http://127.0.0.1:11434/v1');
+      }
+      return requestGet(localProxy(upstreamUrl(baseUrl, '/models')), opts.apiKey || '', 6000)
+        .then(function (j) {
+          var raw = (j && (j.data || j.models)) || [];
+          var models = Array.isArray(raw) ? raw.map(parseModelEntry).filter(Boolean) : [];
+          var picked = String(opts.model || (models[0] && models[0].id) || '').trim();
+          Config.set('llm.provider', prov);
+          if (prov === 'litertlm') {
+            Config.set('llm.litertMode', opts.mode || 'http');
+            Config.set('llm.litertBaseUrl', baseUrl);
+            if (opts.backend) Config.set('llm.litertBackend', opts.backend);
+            if (picked) Config.set('llm.litertModel', picked);
+          } else if (prov === 'qnn_geniex') {
+            Config.set('llm.qnnMode', opts.mode || (/8910/.test(baseUrl) ? 'genie_service' : 'geniex'));
+            Config.set('llm.qnnBaseUrl', baseUrl);
+            if (opts.backend) Config.set('llm.qnnBackend', opts.backend);
+            if (opts.soc) Config.set('llm.qnnSoc', opts.soc);
+            if (picked) Config.set('llm.qnnModel', picked);
+          } else {
+            Config.set('llm.baseUrl', baseUrl);
+            if (picked) Config.set('llm.model', picked);
+          }
+          var lib = ((Config.section('llm') || {}).localModels || []).filter(function (it) {
+            return !(it && it.baseUrl === baseUrl && it.id === (picked || baseUrl));
+          });
+          lib.unshift({
+            id: picked || baseUrl,
+            name: picked || baseUrl,
+            provider: prov,
+            baseUrl: baseUrl,
+            backend: opts.backend || (prov === 'qnn_geniex' ? 'qnn-htp' : (prov === 'litertlm' ? 'npu' : 'http')),
+            addedAt: Date.now()
+          });
+          Config.set('llm.localModels', lib.slice(0, 20));
+          if (opts.warmup === false) {
+            return { ok: true, provider: prov, baseUrl: baseUrl, model: picked, models: models, warmup: null };
+          }
+          return Api.warmupLlm({ force: true }).then(function (w) {
+            return { ok: true, provider: prov, baseUrl: baseUrl, model: picked, models: models, warmup: w };
+          });
         });
     },
 

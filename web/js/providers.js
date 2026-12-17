@@ -92,6 +92,71 @@
   var BY_ID = {};
   ROWS.forEach(function (r) { BY_ID[r.id] = r; });
 
+  /* --------------------------------------------------------------- llm
+     LLM backend registry, separate from TTS/STT BY_ID so provider ids like
+     'openai' never collide. Each row owns its own namespace in Config.llm,
+     so switching between cloud OpenAI-compatible, LiteRT-LM, and Qualcomm
+     QNN/GenieX never leaks an API key or base URL across providers. */
+  var LLM_ROWS = [
+    {
+      id: 'openai', kind: 'llm',
+      label: 'settings.llm.provider.openai',
+      creds: { baseUrl: 'llm.baseUrl', apiKey: 'llm.apiKey', model: 'llm.model' },
+      capabilities: { local: false, streaming: true, thinking: true, onDevice: false }
+    },
+    {
+      id: 'litertlm', kind: 'llm',
+      label: 'settings.llm.provider.litertlm',
+      creds: {
+        mode: 'llm.litertMode',
+        baseUrl: 'llm.litertBaseUrl',
+        model: 'llm.litertModel',
+        modelPath: 'llm.litertModelPath',
+        backend: 'llm.litertBackend'
+      },
+      defaults: {
+        mode: 'auto',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        backend: 'npu',
+        contextWindow: 4096
+      },
+      backends: ['npu', 'gpu', 'cpu'],
+      capabilities: { local: true, streaming: true, thinking: false, onDevice: true }
+    },
+    {
+      id: 'qnn_geniex', kind: 'llm',
+      label: 'settings.llm.provider.qnn_geniex',
+      creds: {
+        mode: 'llm.qnnMode',
+        baseUrl: 'llm.qnnBaseUrl',
+        model: 'llm.qnnModel',
+        bundlePath: 'llm.qnnBundlePath',
+        backend: 'llm.qnnBackend',
+        soc: 'llm.qnnSoc'
+      },
+      defaults: {
+        mode: 'auto',
+        baseUrl: 'http://127.0.0.1:18181/v1',
+        genieServiceUrl: 'http://127.0.0.1:8910/v1',
+        backend: 'qnn-htp',
+        soc: 'auto',
+        contextWindow: 4096
+      },
+      backends: ['qnn-htp', 'qnn-gpu', 'llamacpp-htp', 'cpu'],
+      capabilities: { local: true, streaming: true, thinking: false, onDevice: true }
+    }
+  ];
+
+  var LLM_BY_ID = {};
+  LLM_ROWS.forEach(function (r) { LLM_BY_ID[r.id] = r; });
+
+  function basenameOf(p) {
+    var s = String(p || '').trim().replace(/\\/g, '/');
+    if (!s) return '';
+    var parts = s.split('/');
+    return parts[parts.length - 1] || '';
+  }
+
   function pick(tts, field, fallback) {
     if (!field) return '';
     var v = tts ? tts[field.split('.').pop()] : '';
@@ -223,6 +288,51 @@
     isLocal: function (id) {
       var row = BY_ID[id];
       return !!(row && row.capabilities.local);
+    },
+
+    llmRows: LLM_ROWS,
+
+    getLlm: function (id) { return LLM_BY_ID[id] || null; },
+
+    llmIds: function () {
+      return LLM_ROWS.map(function (r) { return r.id; });
+    },
+
+    isLocalLlm: function (id) {
+      var row = LLM_BY_ID[id];
+      return !!(row && row.capabilities.local);
+    },
+
+    /* Resolve the active LLM provider's own isolated credentials/parameters. */
+    llmCredentials: function (llm) {
+      llm = llm || {};
+      var row = LLM_BY_ID[llm.provider] || LLM_BY_ID.openai;
+      var c = row.creds;
+      var def = row.defaults || {};
+      var mode = c.mode ? pick(llm, c.mode, def.mode) : '';
+      var baseUrl = pick(llm, c.baseUrl, def.baseUrl);
+      if (row.id === 'qnn_geniex' && mode === 'genie_service' &&
+          (!llm.qnnBaseUrl || llm.qnnBaseUrl === def.baseUrl)) {
+        baseUrl = def.genieServiceUrl;
+      }
+      var modelPath = c.modelPath ? pick(llm, c.modelPath) : '';
+      var bundlePath = c.bundlePath ? pick(llm, c.bundlePath) : '';
+      var model = pick(llm, c.model, def.model);
+      if (!model && modelPath) model = basenameOf(modelPath);
+      if (!model && bundlePath) model = basenameOf(bundlePath);
+      return {
+        id: row.id,
+        capabilities: row.capabilities,
+        mode: mode,
+        baseUrl: baseUrl,
+        apiKey: c.apiKey ? pick(llm, c.apiKey) : '',
+        model: model,
+        modelPath: modelPath,
+        bundlePath: bundlePath,
+        backend: c.backend ? pick(llm, c.backend, def.backend) : '',
+        soc: c.soc ? pick(llm, c.soc, def.soc) : '',
+        defaultContext: def.contextWindow || 0
+      };
     }
   };
 
