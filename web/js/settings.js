@@ -323,6 +323,8 @@
           provider: cred.id || llm.provider || 'openai',
           baseUrl: cred.baseUrl || llm.baseUrl,
           model: cred.model,
+          modelPath: cred.modelPath || llm.litertModelPath,
+          bundlePath: cred.bundlePath || llm.qnnBundlePath,
           mode: cred.mode,
           backend: cred.backend,
           soc: cred.soc,

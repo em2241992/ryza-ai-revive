@@ -22,6 +22,7 @@ import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -31,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -38,6 +40,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * On-device LLM bridge for LiteRT-LM (.litertlm) and Qualcomm QNN / GenieX.
@@ -395,8 +398,11 @@ public final class LocalLlmBridge {
         }
         Object conv = activeConversation;
         activeConversation = null;
-        if (conv instanceof AutoCloseable) {
-            try { ((AutoCloseable) conv).close(); } catch (Exception ignored) {}
+        if (conv != null) {
+            try { conv.getClass().getMethod("cancelProcess").invoke(conv); } catch (Exception ignored) {}
+            if (conv instanceof AutoCloseable) {
+                try { ((AutoCloseable) conv).close(); } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -609,8 +615,7 @@ public final class LocalLlmBridge {
                 boolean prefilled = false;
                 if (prefill != null && !prefill.isEmpty()) {
                     long p0 = System.currentTimeMillis();
-                    Method createConv = activeEngine.getClass().getMethod("createConversation");
-                    Object conv = createConv.invoke(activeEngine);
+                    Object conv = createLiteRtConversation(activeEngine);
                     try {
                         invokeSendMessage(conv, "<system>\n" + prefill + "\n</system>\n\nUser: ok\n\nAssistant:");
                         prefilled = true;
@@ -719,25 +724,17 @@ public final class LocalLlmBridge {
 
             if ("litertlm".equals(provider)) {
                 if (hasClass("com.google.ai.edge.litertlm.Engine") && !modelPath.isEmpty()) {
-                    Future<HttpReply> fut = inferenceExec.submit(() -> runLiteRtLm(req, modelPath, backend, allowFallback));
+                    Future<?> fut = inferenceExec.submit(() -> streamLiteRtLm(req, modelPath, backend, allowFallback, out));
                     activeInferenceFuture = fut;
                     try {
-                        HttpReply r = fut.get();
-                        activeInferenceFuture = null;
-                        if (activeCancelled.get() || r.status >= 400) {
-                            writeHttpReply(out, r);
-                            return;
-                        }
-                        JSONObject j = new JSONObject(new String(r.body, StandardCharsets.UTF_8));
-                        String content = j.optJSONArray("choices") != null && j.optJSONArray("choices").length() > 0
-                            ? j.optJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
-                            : "";
-                        writeSseHeaders(out);
-                        writeSseChunk(out, content, j.optJSONObject("_meta"));
-                        writeSseDone(out);
+                        fut.get();
                     } catch (Throwable t) {
+                        if (!activeCancelled.get()) {
+                            Throwable cause = t.getCause() != null ? t.getCause() : t;
+                            writeHttpReply(out, jsonError(500, "LiteRT-LM stream error: " + cause.getMessage()));
+                        }
+                    } finally {
                         activeInferenceFuture = null;
-                        writeHttpReply(out, jsonError(activeCancelled.get() ? 499 : 500, "Generation stopped"));
                     }
                     return;
                 }
@@ -852,8 +849,7 @@ public final class LocalLlmBridge {
                     initEngineWithFallback(modelPath, normBackend, allowFallback);
                 }
                 String prompt = buildTranscriptPrompt(req.optJSONArray("messages"));
-                Method createConv = activeEngine.getClass().getMethod("createConversation");
-                Object conv = createConv.invoke(activeEngine);
+                Object conv = createLiteRtConversation(activeEngine);
                 activeConversation = conv;
                 try {
                     String replyText = invokeSendMessage(conv, prompt);
@@ -881,28 +877,139 @@ public final class LocalLlmBridge {
         }
     }
 
+    private void streamLiteRtLm(JSONObject req, String modelPath, String backendName, boolean allowFallback, OutputStream out) {
+        synchronized (engineLock) {
+            Object conv = null;
+            try {
+                File mf = new File(modelPath);
+                if (!mf.exists()) {
+                    writeHttpReply(out, jsonError(404, "LiteRT-LM model file not found: " + modelPath));
+                    return;
+                }
+                String normBackend = backendName == null ? "npu" : backendName.toLowerCase(Locale.ROOT);
+                if (activeEngine == null || !modelPath.equals(activeModelPath) || !normBackend.equals(activeBackend)) {
+                    closeLocked();
+                    initEngineWithFallback(modelPath, normBackend, allowFallback);
+                }
+                String prompt = buildTranscriptPrompt(req.optJSONArray("messages"));
+                conv = createLiteRtConversation(activeEngine);
+                activeConversation = conv;
+
+                Class<?> cbCls = null;
+                Method sendAsync = null;
+                try {
+                    cbCls = Class.forName("com.google.ai.edge.litertlm.MessageCallback");
+                    sendAsync = conv.getClass().getMethod("sendMessageAsync", String.class, cbCls);
+                } catch (Throwable ignored) {}
+
+                if (sendAsync == null || cbCls == null) {
+                    String replyText = invokeSendMessage(conv, prompt);
+                    armKeepAlive(activeKeepAliveSec);
+                    writeSseHeaders(out);
+                    JSONObject meta = new JSONObject().put("backend", activeBackend).put("fallbackFrom", lastFallbackFrom);
+                    writeSseChunk(out, replyText, meta);
+                    writeSseDone(out);
+                    return;
+                }
+
+                writeSseHeaders(out);
+                final CountDownLatch latch = new CountDownLatch(1);
+                final AtomicReference<Throwable> errRef = new AtomicReference<>(null);
+                final Object convRef = conv;
+                Object proxy = Proxy.newProxyInstance(cbCls.getClassLoader(), new Class<?>[] { cbCls }, (p, method, args) -> {
+                    String mName = method.getName();
+                    if ("onMessage".equals(mName) && args != null && args.length > 0) {
+                        if (!activeCancelled.get()) {
+                            String chunk = extractMessageText(args[0]);
+                            if (!chunk.isEmpty()) {
+                                try {
+                                    writeSseChunk(out, chunk, null);
+                                } catch (IOException ioe) {
+                                    errRef.compareAndSet(null, ioe);
+                                    try { convRef.getClass().getMethod("cancelProcess").invoke(convRef); } catch (Exception ignored) {}
+                                }
+                            }
+                        }
+                        return null;
+                    }
+                    if ("onDone".equals(mName)) {
+                        latch.countDown();
+                        return null;
+                    }
+                    if ("onError".equals(mName)) {
+                        if (args != null && args.length > 0 && args[0] instanceof Throwable) {
+                            errRef.compareAndSet(null, (Throwable) args[0]);
+                        }
+                        latch.countDown();
+                        return null;
+                    }
+                    return null;
+                });
+
+                sendAsync.invoke(conv, prompt, proxy);
+                boolean finished = latch.await(180, TimeUnit.SECONDS);
+                if (!finished) {
+                    try { conv.getClass().getMethod("cancelProcess").invoke(conv); } catch (Exception ignored) {}
+                }
+                armKeepAlive(activeKeepAliveSec);
+                JSONObject meta = new JSONObject().put("backend", activeBackend).put("fallbackFrom", lastFallbackFrom);
+                writeSseChunk(out, "", meta);
+                writeSseDone(out);
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                try { writeHttpReply(out, jsonError(500, "LiteRT-LM stream error: " + cause.getMessage())); } catch (IOException ignored) {}
+            } finally {
+                activeConversation = null;
+                if (conv instanceof AutoCloseable) {
+                    try { ((AutoCloseable) conv).close(); } catch (Exception ignored) {}
+                }
+            }
+        }
+    }
+
     private Object createLiteRtEngine(String modelPath, String normBackend) throws Exception {
         Class<?> engineCls = Class.forName("com.google.ai.edge.litertlm.Engine");
         Class<?> cfgCls = Class.forName("com.google.ai.edge.litertlm.EngineConfig");
+        Class<?> backendBase = Class.forName("com.google.ai.edge.litertlm.Backend");
         Object backendObj = resolveLiteRtBackend(normBackend);
         String cachePath = appContext.getCacheDir().getAbsolutePath();
 
         Object cfg = null;
-        for (Constructor<?> ctor : cfgCls.getConstructors()) {
-            Class<?>[] pt = ctor.getParameterTypes();
-            if (pt.length >= 2 && pt[0] == String.class) {
-                Object[] args = new Object[pt.length];
-                args[0] = modelPath;
-                args[1] = backendObj;
-                for (int i = 2; i < pt.length; i++) {
-                    if (pt[i] == int.class || pt[i] == Integer.class) args[i] = 4096;
-                    else if (pt[i] == String.class) args[i] = cachePath;
-                    else args[i] = null;
+        try {
+            Constructor<?> c7 = cfgCls.getConstructor(
+                String.class, backendBase, backendBase, backendBase,
+                Integer.class, Integer.class, String.class);
+            cfg = c7.newInstance(modelPath, backendObj, null, null, Integer.valueOf(4096), null, cachePath);
+        } catch (Throwable ignored) {}
+        if (cfg == null) {
+            try {
+                Constructor<?> c2 = cfgCls.getConstructor(String.class, backendBase);
+                cfg = c2.newInstance(modelPath, backendObj);
+            } catch (Throwable ignored) {}
+        }
+        if (cfg == null) {
+            for (Constructor<?> ctor : cfgCls.getConstructors()) {
+                Class<?>[] pt = ctor.getParameterTypes();
+                if (pt.length >= 2 && pt[0] == String.class && pt[1].isAssignableFrom(backendObj.getClass())) {
+                    Object[] args = new Object[pt.length];
+                    args[0] = modelPath;
+                    args[1] = backendObj;
+                    boolean intUsed = false;
+                    for (int i = 2; i < pt.length; i++) {
+                        if (!intUsed && (pt[i] == int.class || pt[i] == Integer.class)) {
+                            args[i] = Integer.valueOf(4096);
+                            intUsed = true;
+                        } else if (pt[i] == String.class) {
+                            args[i] = cachePath;
+                        } else {
+                            args[i] = null;
+                        }
+                    }
+                    try {
+                        cfg = ctor.newInstance(args);
+                        break;
+                    } catch (Throwable ignored) {}
                 }
-                try {
-                    cfg = ctor.newInstance(args);
-                    break;
-                } catch (Throwable ignored) {}
             }
         }
         if (cfg == null) throw new IllegalStateException("Compatible EngineConfig constructor not found");
@@ -917,40 +1024,80 @@ public final class LocalLlmBridge {
         if ("npu".equals(normBackend)) {
             try {
                 Class<?> npuCls = Class.forName("com.google.ai.edge.litertlm.Backend$NPU");
-                for (Constructor<?> ctor : npuCls.getConstructors()) {
-                    Class<?>[] pt = ctor.getParameterTypes();
-                    if (pt.length == 1 && pt[0] == String.class) return ctor.newInstance(nativeLibDir);
-                    if (pt.length == 0) return ctor.newInstance();
+                try {
+                    return npuCls.getConstructor(String.class).newInstance(nativeLibDir);
+                } catch (NoSuchMethodException e) {
+                    return npuCls.getConstructor().newInstance();
                 }
             } catch (Throwable ignored) {}
         }
         if ("gpu".equals(normBackend)) {
             try {
                 Class<?> gpuCls = Class.forName("com.google.ai.edge.litertlm.Backend$GPU");
-                Field inst = gpuCls.getField("INSTANCE");
-                return inst.get(null);
+                try {
+                    return gpuCls.getConstructor().newInstance();
+                } catch (NoSuchMethodException e) {
+                    return gpuCls.getField("INSTANCE").get(null);
+                }
             } catch (Throwable ignored) {}
         }
         Class<?> cpuCls = Class.forName("com.google.ai.edge.litertlm.Backend$CPU");
         try {
-            return cpuCls.getField("INSTANCE").get(null);
-        } catch (NoSuchFieldException e) {
             return cpuCls.getConstructor().newInstance();
+        } catch (NoSuchMethodException e) {
+            return cpuCls.getField("INSTANCE").get(null);
         }
+    }
+
+    private static Object createLiteRtConversation(Object engine) throws Exception {
+        try {
+            Class<?> cfgCls = Class.forName("com.google.ai.edge.litertlm.ConversationConfig");
+            Object convCfg = cfgCls.getConstructor().newInstance();
+            return engine.getClass().getMethod("createConversation", cfgCls).invoke(engine, convCfg);
+        } catch (ClassNotFoundException | NoSuchMethodException e) {
+            return engine.getClass().getMethod("createConversation").invoke(engine);
+        }
+    }
+
+    private static String extractMessageText(Object msg) {
+        if (msg == null) return "";
+        if (msg instanceof String) return (String) msg;
+        try {
+            Object contents = msg.getClass().getMethod("getContents").invoke(msg);
+            if (contents != null) {
+                Object listObj = contents.getClass().getMethod("getContents").invoke(contents);
+                if (listObj instanceof List<?>) {
+                    StringBuilder sb = new StringBuilder();
+                    for (Object part : (List<?>) listObj) {
+                        if (part == null) continue;
+                        try {
+                            Object txt = part.getClass().getMethod("getText").invoke(part);
+                            if (txt != null) sb.append(txt.toString());
+                        } catch (NoSuchMethodException ignored) {}
+                    }
+                    if (sb.length() > 0) return sb.toString();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return String.valueOf(msg);
     }
 
     private static String invokeSendMessage(Object conv, String prompt) throws Exception {
         try {
             Method m = conv.getClass().getMethod("sendMessage", String.class);
-            Object res = m.invoke(conv, prompt);
-            return res == null ? "" : String.valueOf(res);
+            return extractMessageText(m.invoke(conv, prompt));
         } catch (NoSuchMethodException e) {
             Class<?> msgCls = Class.forName("com.google.ai.edge.litertlm.Message");
-            Method userFn = msgCls.getMethod("user", String.class);
-            Object msgObj = userFn.invoke(null, prompt);
+            Object msgObj = null;
+            try {
+                Field comp = msgCls.getField("Companion");
+                Object compObj = comp.get(null);
+                msgObj = compObj.getClass().getMethod("user", String.class).invoke(compObj, prompt);
+            } catch (Throwable t2) {
+                msgObj = msgCls.getMethod("user", String.class).invoke(null, prompt);
+            }
             Method m = conv.getClass().getMethod("sendMessage", msgCls);
-            Object res = m.invoke(conv, msgObj);
-            return res == null ? "" : String.valueOf(res);
+            return extractMessageText(m.invoke(conv, msgObj));
         }
     }
 

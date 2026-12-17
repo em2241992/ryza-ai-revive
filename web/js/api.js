@@ -145,6 +145,20 @@
       window.RyzaLocalLlm.isAvailable(cred.id));
   }
 
+  function nativeSdkMissingHint(cred) {
+    try {
+      if (typeof window === 'undefined' || !window.RyzaLocalLlm) return '';
+      if (!cred || cred.id !== 'litertlm') return '';
+      if (typeof window.RyzaLocalLlm.getHardwareInfo === 'function') {
+        var hw = JSON.parse(window.RyzaLocalLlm.getHardwareInfo());
+        if (hw && hw.litertSdkPresent === false) {
+          return ' (This APK was built without the LiteRT-LM NPU runtime — install the NPU APK build or run a local HTTP server on 127.0.0.1:8080)';
+        }
+      }
+    } catch (e) {}
+    return '';
+  }
+
   function llmEndpoint(cred, path) {
     if (useNativeBridge(cred)) return '/_local_llm' + path;
     return localProxy(upstreamUrl(cred.baseUrl, path));
@@ -1956,6 +1970,10 @@
               expiresAt: keepSec > 0 ? (now + keepSec * 1000) : 0,
               detail: ''
             });
+          }).catch(function (err) {
+            var hint = nativeSdkMissingHint(cred);
+            if (hint && err && err.message) throw new Error(err.message + hint);
+            throw err;
           });
         });
       }
@@ -2062,13 +2080,53 @@
 
     connectLocalEndpoint: function (opts) {
       opts = opts || {};
-      var prov = opts.provider || (Config.section('llm') || {}).provider || 'qnn_geniex';
+      var llmNow = Config.section('llm') || {};
+      var prov = opts.provider || llmNow.provider || 'qnn_geniex';
+      var modelPath = String(opts.modelPath || (prov === 'litertlm' ? llmNow.litertModelPath : '') || '').trim();
       var baseUrl = String(opts.baseUrl || '').trim();
       if (!baseUrl) {
         baseUrl = prov === 'litertlm' ? 'http://127.0.0.1:8080/v1'
                 : (prov === 'qnn_geniex'
                     ? (opts.mode === 'genie_service' ? 'http://127.0.0.1:8910/v1' : 'http://127.0.0.1:18181/v1')
                     : 'http://127.0.0.1:11434/v1');
+      }
+      var candCred = resolveLlm(Object.assign({}, llmNow, {
+        provider: prov,
+        litertMode: opts.mode || llmNow.litertMode || 'auto',
+        litertModelPath: modelPath,
+        litertBaseUrl: baseUrl,
+        litertBackend: opts.backend || llmNow.litertBackend || 'npu'
+      }));
+      if (prov === 'litertlm' && modelPath && opts.mode !== 'http') {
+        if (useNativeBridge(candCred)) {
+          var nativeName = String(opts.model || candCred.model || modelPath.replace(/\\/g, '/').split('/').pop() || 'local-model').trim();
+          Config.set('llm.provider', 'litertlm');
+          Config.set('llm.litertMode', opts.mode || 'auto');
+          Config.set('llm.litertModelPath', modelPath);
+          if (opts.backend) Config.set('llm.litertBackend', opts.backend);
+          if (nativeName) Config.set('llm.litertModel', nativeName);
+          var nlib = (llmNow.localModels || []).filter(function (it) {
+            return !(it && it.path === modelPath);
+          });
+          nlib.unshift({
+            id: nativeName,
+            name: nativeName,
+            provider: 'litertlm',
+            path: modelPath,
+            backend: opts.backend || llmNow.litertBackend || 'npu',
+            addedAt: Date.now()
+          });
+          Config.set('llm.localModels', nlib.slice(0, 20));
+          if (opts.warmup === false) {
+            return Promise.resolve({ ok: true, provider: 'litertlm', baseUrl: '', model: nativeName, models: [{ id: nativeName }], warmup: null });
+          }
+          return Api.warmupLlm({ force: true }).then(function (w) {
+            return { ok: true, provider: 'litertlm', baseUrl: '', model: nativeName, models: [{ id: nativeName }], warmup: w };
+          });
+        }
+        if (opts.mode === 'native') {
+          return Promise.reject(new Error('LiteRT-LM native runtime unavailable' + nativeSdkMissingHint(candCred)));
+        }
       }
       return requestGet(localProxy(upstreamUrl(baseUrl, '/models')), opts.apiKey || '', 6000)
         .then(function (j) {
@@ -2109,6 +2167,10 @@
           return Api.warmupLlm({ force: true }).then(function (w) {
             return { ok: true, provider: prov, baseUrl: baseUrl, model: picked, models: models, warmup: w };
           });
+        }, function (err) {
+          var hint = nativeSdkMissingHint(candCred);
+          if (hint && err && err.message) throw new Error(err.message + hint);
+          throw err;
         });
     },
 

@@ -579,6 +579,43 @@ function makeEnv(opts) {
     Settings.buildSettings();
     eq(formEl.scrollTop, 240, 'Settings.buildSettings preserves scrollTop');
     eq(Settings._openSubs.llmAdv, true, 'Settings preserves _openSubs state');
+
+    /* 6f. connectLocalEndpoint routes LiteRT-LM modelPath directly to native warmup (skips :8080/models) */
+    env.inflight.length = 0;
+    const natConnP = Api.connectLocalEndpoint({
+      provider: 'litertlm',
+      modelPath: '/storage/emulated/0/Download/gemma-4-E2B-it_qualcomm_sm8750.litertlm',
+      mode: 'auto',
+      backend: 'npu',
+      warmup: true
+    });
+    const xhrNatW = env.inflight[env.inflight.length - 1];
+    eq(xhrNatW.url, '/_local_llm/warmup', 'native connectLocalEndpoint goes directly to /_local_llm/warmup');
+    xhrNatW.status = 200;
+    xhrNatW.responseText = JSON.stringify({ ok: true, backend: 'npu', totalMs: 42, model: 'gemma-4-E2B-it_qualcomm_sm8750.litertlm', prefilled: true });
+    xhrNatW.onload();
+    const natConnRes = await natConnP;
+    eq(natConnRes.ok, true, 'native connectLocalEndpoint resolves ok');
+    eq(natConnRes.model, 'gemma-4-E2B-it_qualcomm_sm8750.litertlm', 'native connectLocalEndpoint selects filename');
+
+    /* 6g. Non-NPU APK diagnostic hint when native runtime is absent */
+    const envNoSdk = makeEnv({
+      nativeBridge: {
+        isAvailable: () => false,
+        getHardwareInfo: () => JSON.stringify({ soc: 'SM8750', litertSdkPresent: false })
+      }
+    });
+    let noSdkMsg = '';
+    try {
+      await envNoSdk.sandbox.Api.connectLocalEndpoint({
+        provider: 'litertlm',
+        modelPath: '/storage/emulated/0/Download/gemma-4-E2B-it_qualcomm_sm8750.litertlm',
+        mode: 'native'
+      });
+    } catch (e) {
+      noSdkMsg = e.message;
+    }
+    ok(/LiteRT-LM NPU runtime/i.test(noSdkMsg), 'missing native SDK surfaces actionable NPU APK hint');
   }
 
   console.log(failures ? '\nLOCAL_LLM: ' + failures + ' FAILURES' : '\nLOCAL_LLM: ALL PASS');

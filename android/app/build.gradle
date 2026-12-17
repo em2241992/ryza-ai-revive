@@ -2,15 +2,27 @@ plugins {
     id "com.android.application"
 }
 
+def enableOnDeviceNpu = project.findProperty("enableOnDeviceNpu")?.toString()?.toBoolean() ?: false
+def enableGenieX = project.findProperty("enableGenieX")?.toString()?.toBoolean() ?: false
+
 android {
     namespace "com.ryza.chat"
     compileSdk 34
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
     defaultConfig {
         applicationId "com.ryza.chat"
         minSdk 24
         targetSdk 34
         versionCode 26
         versionName "1.2.23"
+        if (enableOnDeviceNpu) {
+            ndk {
+                abiFilters "arm64-v8a"
+            }
+        }
     }
     buildTypes {
         release {
@@ -24,21 +36,24 @@ android {
     }
     packaging {
         resources.excludes += "**/*.md"
+        if (enableOnDeviceNpu) {
+            jniLibs {
+                useLegacyPackaging = true
+                pickFirsts += ["**/libc++_shared.so"]
+            }
+        }
     }
 }
 
 /* Optional on-device NPU / LiteRT-LM / Qualcomm QNN & GenieX SDK dependencies
    for Gradle builds (pass -PenableOnDeviceNpu=true and optionally -PenableGenieX=true).
    Default stays dependency-free so scripts/build_apk.ps1 works without Gradle. */
-def enableOnDeviceNpu = project.findProperty("enableOnDeviceNpu")?.toString()?.toBoolean() ?: false
-def enableGenieX = project.findProperty("enableGenieX")?.toString()?.toBoolean() ?: false
-
 dependencies {
     if (enableOnDeviceNpu) {
-        implementation "com.google.ai.edge.litertlm:litertlm-android:latest.release"
-        implementation "com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.0"
-        implementation "com.qualcomm.qti:qnn-runtime:2.34.0"
-        implementation "com.qualcomm.qti:qnn-litert-delegate:2.34.0"
+        implementation "com.google.ai.edge.litertlm:litertlm-android:0.20.1"
+        implementation "com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1"
+        implementation "com.qualcomm.qti:qnn-runtime:2.53.0"
+        implementation "com.qualcomm.qti:qnn-litert-delegate:2.53.0"
     }
     if (enableGenieX) {
         implementation "com.qualcomm.qti:geniex-android:latest.release"
