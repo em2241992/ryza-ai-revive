@@ -1,0 +1,257 @@
+name: Verify & Build Android APK
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      restore_media:
+        description: "Restore upstream v1.2.23 media assets (textures, Spine skeletons, audio)"
+        type: boolean
+        default: true
+      enable_on_device_npu:
+        description: "Also compile Gradle Debug APK with on-device LiteRT-LM / QNN NPU dependencies"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore media assets from upstream v1.2.23 release
+        id: media
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.restore_media }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/RyzaChat-1.2.23.apk \
+            "https://github.com/zeroa234/ryza-ai-revive/releases/download/v1.2.23/RyzaChat-1.2.23.apk"
+          python3 scripts/restore_media.py /tmp/RyzaChat-1.2.23.apk
+          rm -f /tmp/RyzaChat-1.2.23.apk
+          echo "has_media=true" >> "$GITHUB_OUTPUT"
+
+      - name: Syntax, privacy & architecture checks
+        run: |
+          set -euo pipefail
+          for f in web/js/*.js scripts/local_llm_regression.js; do
+            node --check "$f"
+          done
+          python3 -m py_compile scripts/serve.py scripts/pack_apk_assets.py scripts/privacy_check.py scripts/restore_media.py
+          python3 scripts/privacy_check.py web android/app/src/main
+          node scripts/layering_check.js --strict
+
+      - name: Run core, UI, IO & local-LLM regression suites
+        run: |
+          set -euo pipefail
+          for s in \
+            scripts/boot_smoke.js \
+            scripts/back_regression.js \
+            scripts/game_logic_regression.js \
+            scripts/memory_regression.js \
+            scripts/longterm_regression.js \
+            scripts/voice_regression.js \
+            scripts/stt_regression.js \
+            scripts/sitting_regression.js \
+            scripts/welcome_mission_regression.js \
+            scripts/proxy_target_regression.js \
+            scripts/electron_storage_regression.js \
+            scripts/save_slot_regression.js \
+            scripts/transport_error_regression.js \
+            scripts/i18n_coverage.js \
+            scripts/local_llm_regression.js; do
+            echo "=== Running $s ==="
+            node "$s"
+          done
+
+      - name: Run media & Spine regression suites
+        if: ${{ steps.media.outputs.has_media == 'true' }}
+        run: |
+          set -euo pipefail
+          for s in \
+            scripts/motion_regression.js \
+            scripts/expression_coverage.js \
+            scripts/nsfw_intent_regression.js \
+            scripts/crf_import_regression.js; do
+            echo "=== Running $s ==="
+            node "$s"
+          done
+
+  build-android:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Ensure Android SDK 34 & Build-Tools 34.0.0
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ]; then
+            SDK="/usr/local/lib/android/sdk"
+          fi
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+          if [ ! -f "$SDK/platforms/android-34/android.jar" ] || [ ! -x "$SDK/build-tools/34.0.0/aapt2" ]; then
+            SM=""
+            for cand in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK/cmdline-tools/bin/sdkmanager" "$(command -v sdkmanager || true)"; do
+              if [ -n "$cand" ] && [ -x "$cand" ]; then
+                SM="$cand"
+                break
+              fi
+            done
+            yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null || true
+            "$SM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          fi
+
+      - name: Restore media assets for packaged APK
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.restore_media }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/RyzaChat-1.2.23.apk \
+            "https://github.com/zeroa234/ryza-ai-revive/releases/download/v1.2.23/RyzaChat-1.2.23.apk"
+          python3 scripts/restore_media.py /tmp/RyzaChat-1.2.23.apk
+          rm -f /tmp/RyzaChat-1.2.23.apk
+
+      - name: Build, pack & sign Android APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          VER=$(node -p "JSON.parse(require('fs').readFileSync('config/version.json','utf8')).version")
+          VC=$(node -p "JSON.parse(require('fs').readFileSync('config/version.json','utf8')).code")
+          if [ -f scripts/stamp_version.js ]; then
+            node scripts/stamp_version.js "$VER" "$VC"
+          fi
+          python3 scripts/privacy_check.py web android/app/src/main
+
+          BT="$ANDROID_SDK/build-tools/34.0.0"
+          AJ="$ANDROID_SDK/platforms/android-34/android.jar"
+          WORK="output/apk-work"
+          OUT="output/android"
+          rm -rf "$WORK" "$OUT"
+          mkdir -p "$WORK/classes" "$OUT"
+
+          "$BT/aapt2" compile --dir android/app/src/main/res -o "$WORK/res.zip"
+          "$BT/aapt2" link \
+            -o "$WORK/base.apk" \
+            --manifest android/app/src/main/AndroidManifest.xml \
+            -I "$AJ" \
+            "$WORK/res.zip" \
+            --auto-add-overlay \
+            --min-sdk-version 24 --target-sdk-version 34 \
+            --version-code "$VC" --version-name "$VER"
+
+          mapfile -t SRCS < <(find android/app/src/main/java -name '*.java' | sort)
+          javac -nowarn -encoding UTF-8 --release 11 -classpath "$AJ" -d "$WORK/classes" "${SRCS[@]}"
+
+          mapfile -t CLS < <(find "$WORK/classes" -name '*.class' | sort)
+          "$BT/d8" --release --lib "$AJ" --output "$WORK" "${CLS[@]}"
+          test -f "$WORK/classes.dex"
+
+          zip -j "$WORK/base.apk" "$WORK/classes.dex"
+          python3 scripts/pack_apk_assets.py "$WORK/base.apk" web
+          "$BT/zipalign" -f 4 "$WORK/base.apk" "$WORK/aligned.apk"
+
+          KS="$WORK/ryza.keystore"
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS"
+            KS_PASS="${ANDROID_KEYSTORE_PASS:-ryza-chat}"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-ryza}"
+            KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
+          else
+            keytool -genkeypair -v -keystore "$KS" -alias ryza \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Ryza Chat, OU=CI rebuild" -storepass ryza-chat -keypass ryza-chat >/dev/null 2>&1
+            KS_PASS="ryza-chat"
+            KEY_ALIAS="ryza"
+            KEY_PASS="ryza-chat"
+          fi
+
+          APK="$OUT/RyzaChat-$VER.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" --out "$APK" "$WORK/aligned.apk"
+          "$BT/apksigner" verify "$APK"
+          python3 scripts/privacy_check.py --quiet "$APK"
+          ls -lh "$APK"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RyzaChat-android-apk
+          path: output/android/RyzaChat-*.apk
+          retention-days: 30
+
+  build-android-npu:
+    needs: verify
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_on_device_npu }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore media assets for Gradle NPU build
+        if: ${{ inputs.restore_media }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/RyzaChat-1.2.23.apk \
+            "https://github.com/zeroa234/ryza-ai-revive/releases/download/v1.2.23/RyzaChat-1.2.23.apk"
+          python3 scripts/restore_media.py /tmp/RyzaChat-1.2.23.apk
+          rm -f /tmp/RyzaChat-1.2.23.apk
+
+      - name: Build Gradle Debug APK with LiteRT-LM / QNN deps
+        run: |
+          set -euo pipefail
+          python3 -c 'import pathlib, re; p = pathlib.Path("android/app/src/main/AndroidManifest.xml"); p.write_text(re.sub(r"\s+package=\"com\.ryza\.chat\"", "", p.read_text()))'
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug -PenableOnDeviceNpu=true --no-daemon
+
+      - name: Upload NPU Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RyzaChat-android-npu-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
