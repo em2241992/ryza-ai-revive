@@ -34,6 +34,11 @@ android {
             assets.srcDirs = ["../../web"]
         }
     }
+    androidResources {
+        // AGP's default ignoreAssetsPattern includes `<dir>_*`, which silently
+        // strips `web/assets/_index/*.json` and prevents the title screen from booting.
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
     packaging {
         resources.excludes += "**/*.md"
         if (enableOnDeviceNpu) {
