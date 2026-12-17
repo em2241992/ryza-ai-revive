@@ -132,6 +132,24 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/_local_llm/models":
             self._send_json(200, {"object": "list", "data": _list_local_models()})
             return
+        if path == "/_local_tts/status":
+            self._send_json(200, {
+                "sherpaSdkPresent": False,
+                "androidTtsReady": False,
+                "loadedModelDir": "",
+                "loadedArch": "",
+                "models": [],
+            })
+            return
+        if path == "/_local_tts/models":
+            payload = json.dumps([]).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if path == "/config/providers.json" and PROVIDERS.is_file():
             raw = PROVIDERS.read_bytes()
             self.send_response(200)
@@ -324,6 +342,48 @@ class Handler(SimpleHTTPRequestHandler):
             "detail": detail,
         })
 
+    def _local_tts_speak(self, body: bytes):
+        try:
+            req = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            req = {}
+        prov = str(req.get("provider") or "")
+        text = str(req.get("text") or "").strip()
+        if not text:
+            self._send_json(400, {"error": {"message": "Empty TTS text"}})
+            return
+        if prov != "local_clone":
+            self._send_json(503, {"error": {"message": f"{prov or 'local'} TTS requires the Android APK host"}})
+            return
+        base = str(req.get("baseUrl") or "http://127.0.0.1:8880/v1").strip().rstrip("/")
+        if not proxy_target_allowed(base):
+            self._send_json(400, {"error": {"message": "Local clone URL must be loopback or https"}})
+            return
+        fmt = str(req.get("format") or "openai").lower()
+        model = str(req.get("model") or "kokoro")
+        voice = str(req.get("voice") or "af_bella")
+        if fmt == "f5_cosy":
+            target = base
+            payload = json.dumps({"text": text, "voice": voice, "ref_text": str(req.get("refText") or "")}).encode("utf-8")
+        else:
+            target = base if base.endswith("/audio/speech") else (base + "/audio/speech")
+            payload = json.dumps({"model": model, "input": text, "voice": voice, "response_format": "wav"}).encode("utf-8")
+        headers = {"Content-Type": "application/json", "User-Agent": UA}
+        key = str(req.get("apiKey") or "").strip()
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        try:
+            up_req = Request(target, data=payload, headers=headers, method="POST")
+            with urlopen(up_req, timeout=120) as resp:
+                data = resp.read()
+                self.send_response(resp.status)
+                self.send_header("Content-Type", resp.headers.get("Content-Type") or "audio/wav")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        except Exception as e:
+            self._send_json(502, {"error": {"message": str(e)}})
+
     def do_POST(self):
         parsed = urlparse(self.path)
         if parsed.path == "/_local_llm/upload":
@@ -346,6 +406,13 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/_local_llm/warmup":
             n = int(self.headers.get("Content-Length") or 0)
             self._local_warmup(self.rfile.read(n) if n else b"{}")
+            return
+        if parsed.path == "/_local_tts/unload":
+            self._send_json(200, {"ok": True})
+            return
+        if parsed.path == "/_local_tts/speak":
+            n = int(self.headers.get("Content-Length") or 0)
+            self._local_tts_speak(self.rfile.read(n) if n else b"{}")
             return
         if parsed.path != "/_proxy":
             self.send_error(404, "use POST /_proxy")

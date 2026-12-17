@@ -50,7 +50,61 @@ android {
     }
 }
 
-/* Optional on-device NPU / LiteRT-LM / Qualcomm QNN & GenieX SDK dependencies
+def resolveSherpaAar = {
+    File outDir = new File(layout.buildDirectory.asFile.get(), "libs")
+    outDir.mkdirs()
+    File aarFile = new File(outDir, "sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
+    if (aarFile.exists() && aarFile.length() > 1048576L) {
+        return aarFile
+    }
+    File tmpFile = new File(outDir, "sherpa-onnx-static-link-onnxruntime-2.0.4.aar.tmp")
+    String curUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+    HttpURLConnection conn = null
+    for (int hop = 0; hop < 6; hop++) {
+        conn = (HttpURLConnection) new URL(curUrl).openConnection()
+        conn.setInstanceFollowRedirects(false)
+        conn.setConnectTimeout(30000)
+        conn.setReadTimeout(180000)
+        conn.setRequestProperty("User-Agent", "RyzaChat-Gradle/1.2.23")
+        int code = conn.getResponseCode()
+        if (code >= 300 && code < 400) {
+            String loc = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (!loc) throw new GradleException("Sherpa-ONNX download redirect missing Location header")
+            curUrl = new URL(new URL(curUrl), loc).toString()
+            continue
+        }
+        if (code != 200) {
+            conn.disconnect()
+            throw new GradleException("Failed to download sherpa-onnx AAR: HTTP " + code)
+        }
+        break
+    }
+    try {
+        tmpFile.withOutputStream { os ->
+            conn.getInputStream().withStream { is ->
+                byte[] buf = new byte[65536]
+                int n
+                while ((n = is.read(buf)) != -1) {
+                    os.write(buf, 0, n)
+                }
+            }
+        }
+    } finally {
+        if (conn != null) conn.disconnect()
+    }
+    if (!tmpFile.exists() || tmpFile.length() <= 1048576L) {
+        tmpFile.delete()
+        throw new GradleException("Downloaded sherpa-onnx AAR is unexpectedly small or missing")
+    }
+    if (aarFile.exists()) aarFile.delete()
+    if (!tmpFile.renameTo(aarFile)) {
+        throw new GradleException("Failed to move downloaded sherpa-onnx AAR into place")
+    }
+    return aarFile
+}
+
+/* Optional on-device NPU / LiteRT-LM / Qualcomm QNN & GenieX SDK + Sherpa-ONNX dependencies
    for Gradle builds (pass -PenableOnDeviceNpu=true and optionally -PenableGenieX=true).
    Default stays dependency-free so scripts/build_apk.ps1 works without Gradle. */
 dependencies {
@@ -59,6 +113,7 @@ dependencies {
         implementation "com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1"
         implementation "com.qualcomm.qti:qnn-runtime:2.53.0"
         implementation "com.qualcomm.qti:qnn-litert-delegate:2.53.0"
+        implementation files(resolveSherpaAar())
     }
     if (enableGenieX) {
         implementation "com.qualcomm.qti:geniex-android:latest.release"

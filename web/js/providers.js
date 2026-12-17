@@ -71,6 +71,59 @@
       defaults: { baseUrl: 'http://127.0.0.1:10101/', voice: '0' },
       capabilities: { instructions: false, emotion: false, clone: false, local: true }
     },
+    {
+      id: 'sherpa_onnx', kind: 'tts',
+      label: 'settings.tts.provider.sherpa_onnx',
+      creds: {
+        modelDir: 'tts.sherpaModelDir',
+        arch: 'tts.sherpaArch',
+        voice: 'tts.sherpaSid',
+        speed: 'tts.sherpaSpeed',
+        steps: 'tts.sherpaSteps',
+        refAudio: 'tts.sherpaRefAudio',
+        refText: 'tts.sherpaRefText'
+      },
+      defaults: {
+        arch: 'auto',
+        voice: '0',
+        speed: '1.0',
+        steps: '5',
+        refAudio: 'assets/voice/ryza_wav/prologue_08.wav'
+      },
+      capabilities: { instructions: false, emotion: false, clone: true, local: true, onDevice: true }
+    },
+    {
+      id: 'android_tts', kind: 'tts',
+      label: 'settings.tts.provider.android_tts',
+      creds: {
+        voice: 'tts.androidTtsVoice',
+        speed: 'tts.androidTtsSpeed',
+        pitch: 'tts.androidTtsPitch'
+      },
+      defaults: { voice: '', speed: '1.0', pitch: '1.05' },
+      capabilities: { instructions: false, emotion: false, clone: false, local: true, onDevice: true }
+    },
+    {
+      id: 'local_clone', kind: 'tts',
+      label: 'settings.tts.provider.local_clone',
+      creds: {
+        baseUrl: 'tts.localCloneBaseUrl',
+        format: 'tts.localCloneFormat',
+        model: 'tts.localCloneModel',
+        voice: 'tts.localCloneVoice',
+        apiKey: 'tts.localCloneApiKey',
+        refAudio: 'tts.localCloneRefAudio',
+        refText: 'tts.localCloneRefText'
+      },
+      defaults: {
+        baseUrl: 'http://127.0.0.1:8880/v1',
+        format: 'openai',
+        model: 'kokoro',
+        voice: 'af_bella',
+        refAudio: 'assets/voice/ryza_wav/prologue_08.wav'
+      },
+      capabilities: { instructions: true, emotion: false, clone: true, local: true, onDevice: false }
+    },
     /* --------------------------------------------------------------- stt
        Speech-to-text as a provider, the way airi keeps it, instead of the
        browser's cloud recogniser (which is absent in Electron and unusable in
@@ -248,7 +301,15 @@
         model: model,
         voice: pick(tts, c.voice, row.defaults && row.defaults.voice),
         /* Only fish names one today; '' on every other row. */
-        voiceAsmr: pick(tts, c.voiceAsmr)
+        voiceAsmr: pick(tts, c.voiceAsmr),
+        modelDir: pick(tts, c.modelDir),
+        arch: pick(tts, c.arch, row.defaults && row.defaults.arch),
+        speed: pick(tts, c.speed, row.defaults && row.defaults.speed),
+        pitch: pick(tts, c.pitch, row.defaults && row.defaults.pitch),
+        steps: pick(tts, c.steps, row.defaults && row.defaults.steps),
+        refAudio: pick(tts, c.refAudio, row.defaults && row.defaults.refAudio),
+        refText: pick(tts, c.refText),
+        format: pick(tts, c.format, row.defaults && row.defaults.format)
       };
     },
 
@@ -277,12 +338,72 @@
                  .map(function (r) { return r.id; });
     },
 
-    /* Synthesize through a local engine. Returns a blob URL, like the cloud
-       paths do. `ctx` = { text, fetch } (+ creds from `credentials`). */
+    /* Synthesize through a local / on-device engine. Returns a blob URL, like the cloud
+       paths do. `ctx` = { text, lang, fetch, onLoopbackOrigin } (+ creds). */
     speakLocal: function (creds, ctx) {
       var row = BY_ID[creds && creds.id];
       if (!row || !row.capabilities.local) return Promise.reject(named('NOT_LOCAL', creds && creds.id));
-      return voicevoxSpeak(row, { text: ctx.text, fetch: ctx.fetch, creds: creds });
+      if (row.id === 'voicevox' || row.id === 'aivis') {
+        return voicevoxSpeak(row, { text: ctx.text, fetch: ctx.fetch, creds: creds });
+      }
+      var doFetch = ctx.fetch;
+      if (row.id === 'sherpa_onnx' || row.id === 'android_tts' || ctx.onLoopbackOrigin) {
+        var payload = {
+          provider: row.id,
+          text: String(ctx.text || ''),
+          lang: String(ctx.lang || ''),
+          modelDir: creds.modelDir || '',
+          arch: creds.arch || 'auto',
+          sid: Number(creds.voice) || 0,
+          voice: String(creds.voice || ''),
+          speed: Number(creds.speed) || 1.0,
+          pitch: Number(creds.pitch) || 1.05,
+          steps: Number(creds.steps) || 5,
+          refAudio: creds.refAudio || '',
+          refText: creds.refText || '',
+          baseUrl: creds.baseUrl || '',
+          format: creds.format || 'openai',
+          model: creds.model || '',
+          apiKey: creds.apiKey || ''
+        };
+        return doFetch('/_local_tts/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (r) {
+          if (!r.ok) {
+            return r.text().then(function (raw) {
+              var msg = '';
+              try {
+                var j = JSON.parse(raw);
+                msg = (j && j.error && j.error.message) || (j && j.message) || '';
+              } catch (e) {}
+              var err = new Error(msg || (row.id + ': HTTP ' + r.status));
+              err.hint = 'local-engine';
+              throw err;
+            });
+          }
+          return r.blob();
+        }).then(function (blob) { return URL.createObjectURL(blob); });
+      }
+      var base = String(creds.baseUrl || '').trim().replace(/\/+$/, '');
+      if (!base) return Promise.reject(named('NO_URL', row.id));
+      var endpoint = /\/audio\/speech$/.test(base) ? base : (base + '/audio/speech');
+      var hdrs = { 'Content-Type': 'application/json' };
+      if (creds.apiKey) hdrs.Authorization = 'Bearer ' + creds.apiKey;
+      return doFetch(endpoint, {
+        method: 'POST',
+        headers: hdrs,
+        body: JSON.stringify({
+          model: creds.model || 'kokoro',
+          input: String(ctx.text || ''),
+          voice: creds.voice || 'af_bella',
+          response_format: 'wav'
+        })
+      }).then(function (r) {
+        if (!r.ok) throw new Error(row.id + ': HTTP ' + r.status);
+        return r.blob();
+      }).then(function (blob) { return URL.createObjectURL(blob); });
     },
 
     isLocal: function (id) {

@@ -128,6 +128,26 @@
       /* ASMR speaks with its own voice when set (whisper register); empty
          falls back to fishVoice. */
       fishVoiceAsmr: '',
+      /* Serverless on-device TTS (Sherpa-ONNX ZipVoice/Pocket-TTS/Kokoro/VITS) */
+      sherpaModelDir: '',
+      sherpaArch: 'auto',            // auto | zipvoice | pocket | kokoro | vits | matcha | kitten | supertonic
+      sherpaSid: 0,
+      sherpaSpeed: 1.0,
+      sherpaSteps: 5,
+      sherpaRefAudio: 'assets/voice/ryza_wav/prologue_08.wav',
+      sherpaRefText: '',
+      /* Built-in offline Android TextToSpeech */
+      androidTtsVoice: '',
+      androidTtsSpeed: 1.0,
+      androidTtsPitch: 1.05,
+      /* Local / LAN voice-clone server (OpenAI /v1/audio/speech, F5-TTS, CosyVoice, Kokoro-FastAPI) */
+      localCloneBaseUrl: 'http://127.0.0.1:8880/v1',
+      localCloneFormat: 'openai',    // openai | f5_cosy | chat_audio
+      localCloneModel: 'kokoro',
+      localCloneVoice: 'af_bella',
+      localCloneApiKey: '',
+      localCloneRefAudio: 'assets/voice/ryza_wav/prologue_08.wav',
+      localCloneRefText: '',
       lang: 'auto'                   // 朗读语言（auto=与 llm.lang 实际值一致）
     },
 

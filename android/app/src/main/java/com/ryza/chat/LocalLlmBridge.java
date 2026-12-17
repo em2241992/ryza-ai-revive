@@ -816,7 +816,28 @@ public final class LocalLlmBridge {
         }
     }
 
+    private static String extractSystemPrompt(JSONArray messages) {
+        if (messages == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject m = messages.optJSONObject(i);
+            if (m == null) continue;
+            if ("system".equalsIgnoreCase(m.optString("role", ""))) {
+                String c = m.optString("content", "");
+                if (!c.isEmpty()) {
+                    if (sb.length() > 0) sb.append("\n\n");
+                    sb.append(c);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     private static String buildTranscriptPrompt(JSONArray messages) {
+        return buildTranscriptPrompt(messages, true);
+    }
+
+    private static String buildTranscriptPrompt(JSONArray messages, boolean includeSystem) {
         if (messages == null) return "";
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < messages.length(); i++) {
@@ -824,9 +845,13 @@ public final class LocalLlmBridge {
             if (m == null) continue;
             String role = m.optString("role", "user").toLowerCase(Locale.ROOT);
             String content = m.optString("content", "");
-            if ("system".equals(role)) sb.append("<system>\n").append(content).append("\n</system>\n\n");
-            else if ("assistant".equals(role)) sb.append("Assistant: ").append(content).append("\n\n");
-            else sb.append("User: ").append(content).append("\n\n");
+            if ("system".equals(role)) {
+                if (includeSystem) sb.append("<system>\n").append(content).append("\n</system>\n\n");
+            } else if ("assistant".equals(role)) {
+                sb.append("Assistant: ").append(content).append("\n\n");
+            } else {
+                sb.append("User: ").append(content).append("\n\n");
+            }
         }
         sb.append("Assistant:");
         return sb.toString();
@@ -848,8 +873,11 @@ public final class LocalLlmBridge {
                     closeLocked();
                     initEngineWithFallback(modelPath, normBackend, allowFallback);
                 }
-                String prompt = buildTranscriptPrompt(req.optJSONArray("messages"));
-                Object conv = createLiteRtConversation(activeEngine);
+                JSONArray msgs = req.optJSONArray("messages");
+                String sysPrompt = extractSystemPrompt(msgs);
+                ConversationHolder ch = createLiteRtConversationWithSystem(activeEngine, sysPrompt);
+                Object conv = ch.conv;
+                String prompt = buildTranscriptPrompt(msgs, !ch.systemInjected);
                 activeConversation = conv;
                 try {
                     String replyText = invokeSendMessage(conv, prompt);
@@ -891,8 +919,11 @@ public final class LocalLlmBridge {
                     closeLocked();
                     initEngineWithFallback(modelPath, normBackend, allowFallback);
                 }
-                String prompt = buildTranscriptPrompt(req.optJSONArray("messages"));
-                conv = createLiteRtConversation(activeEngine);
+                JSONArray msgs = req.optJSONArray("messages");
+                String sysPrompt = extractSystemPrompt(msgs);
+                ConversationHolder ch = createLiteRtConversationWithSystem(activeEngine, sysPrompt);
+                conv = ch.conv;
+                String prompt = buildTranscriptPrompt(msgs, !ch.systemInjected);
                 activeConversation = conv;
 
                 Class<?> cbCls = null;
@@ -1047,6 +1078,58 @@ public final class LocalLlmBridge {
         } catch (NoSuchMethodException e) {
             return cpuCls.getField("INSTANCE").get(null);
         }
+    }
+
+    private static final class ConversationHolder {
+        final Object conv;
+        final boolean systemInjected;
+        ConversationHolder(Object conv, boolean systemInjected) {
+            this.conv = conv;
+            this.systemInjected = systemInjected;
+        }
+    }
+
+    private static ConversationHolder createLiteRtConversationWithSystem(Object engine, String systemPrompt) throws Exception {
+        if (systemPrompt != null && !systemPrompt.isEmpty()) {
+            try {
+                Class<?> cfgCls = Class.forName("com.google.ai.edge.litertlm.ConversationConfig");
+                Class<?> contentsCls = Class.forName("com.google.ai.edge.litertlm.Contents");
+                Object sysContents = null;
+                try {
+                    Object comp = contentsCls.getField("Companion").get(null);
+                    sysContents = comp.getClass().getMethod("of", String.class).invoke(comp, systemPrompt);
+                } catch (Throwable ignored) {
+                    try {
+                        sysContents = contentsCls.getMethod("of", String.class).invoke(null, systemPrompt);
+                    } catch (Throwable ignored2) {}
+                }
+                if (sysContents != null) {
+                    for (Constructor<?> ctor : cfgCls.getConstructors()) {
+                        Class<?>[] pt = ctor.getParameterTypes();
+                        if (pt.length >= 1 && pt[0].isAssignableFrom(contentsCls)) {
+                            Object[] args = new Object[pt.length];
+                            args[0] = sysContents;
+                            boolean ok = true;
+                            for (int i = 1; i < pt.length; i++) {
+                                if (pt[i] == boolean.class) args[i] = Boolean.FALSE;
+                                else if (pt[i] == int.class) args[i] = Integer.valueOf(0);
+                                else if (pt[i].isAssignableFrom(List.class)) args[i] = new ArrayList<>();
+                                else if (!pt[i].isPrimitive()) args[i] = null;
+                                else { ok = false; break; }
+                            }
+                            if (ok) {
+                                try {
+                                    Object convCfg = ctor.newInstance(args);
+                                    Object conv = engine.getClass().getMethod("createConversation", cfgCls).invoke(engine, convCfg);
+                                    return new ConversationHolder(conv, true);
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return new ConversationHolder(createLiteRtConversation(engine), false);
     }
 
     private static Object createLiteRtConversation(Object engine) throws Exception {

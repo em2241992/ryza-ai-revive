@@ -78,6 +78,7 @@ function makeEnv(opts) {
     console, Math, JSON, Date, Object, Array, String, Number, isFinite, parseInt, parseFloat,
     RegExp, Promise, Set, Map, Infinity, NaN, Error, TextDecoder,
     setTimeout, clearTimeout,
+    URL: { createObjectURL: () => 'blob:stub', revokeObjectURL: () => {} },
     XMLHttpRequest: FakeXHR,
     location: { origin: 'http://127.0.0.1:8765', reload() {} },
     navigator: {},
@@ -616,6 +617,73 @@ function makeEnv(opts) {
       noSdkMsg = e.message;
     }
     ok(/LiteRT-LM NPU runtime/i.test(noSdkMsg), 'missing native SDK surfaces actionable NPU APK hint');
+  }
+
+  console.log('\n# 7. Non-Japanese reply prompts & serverless/local TTS providers');
+  {
+    const env = makeEnv();
+    const { Api, Config, Providers, I18n } = env.sandbox;
+
+    Config.set('llm.provider', 'litertlm');
+    Config.set('llm.compactPrompt', 'auto');
+    Config.set('llm.lang', 'en');
+    I18n.setLang('en');
+
+    const enSys = Api.buildSystemPrompt('chat', 'voice', '', 'en', '', 'stage:Kurken Island', '');
+    ok(/Output Language \(STRICT\)/.test(enSys) && /ONLY in English/.test(enSys),
+       'English prompt switches instructions to English');
+    ok(!/あなたは『ライザ』/.test(enSys) && !/セリフ/.test(enSys),
+       'English prompt does not inject Japanese persona or Japanese セリフ cue');
+
+    const enCue = Api.withTurnCue('Hey Ryza!', 'en');
+    ok(/reply ONLY in English/.test(enCue) && !/セリフ/.test(enCue),
+       'withTurnCue uses English directive when outLang=en');
+    const jaCueDefault = Api.withTurnCue('脱いで');
+    ok(/セリフ/.test(jaCueDefault), 'withTurnCue preserves Japanese cue when outLang omitted');
+
+    /* Serverless Sherpa-ONNX credentials & routing */
+    Config.set('tts.provider', 'sherpa_onnx');
+    Config.set('tts.sherpaModelDir', '/storage/emulated/0/Download/zipvoice-int8');
+    Config.set('tts.sherpaArch', 'zipvoice');
+    Config.set('tts.sherpaRefText', 'Hello there');
+    const sc = Providers.credentials(Config.section('tts'));
+    eq(sc.id, 'sherpa_onnx', 'sherpa_onnx provider resolves');
+    eq(sc.arch, 'zipvoice', 'sherpa_onnx resolves arch');
+    eq(sc.capabilities.local, true, 'sherpa_onnx is marked local');
+    eq(sc.capabilities.clone, true, 'sherpa_onnx supports voice cloning');
+
+    const ttsCalls = [];
+    const stubTtsFetch = (url, opts) => {
+      ttsCalls.push({ url: String(url), opts });
+      return Promise.resolve({ ok: true, blob: () => Promise.resolve({ size: 44, type: 'audio/wav' }) });
+    };
+    const sherpaUrl = await Providers.speakLocal(sc, { text: 'Alchemy time!', lang: 'en', fetch: stubTtsFetch });
+    ok(ttsCalls.length === 1 && ttsCalls[0].url === '/_local_tts/speak', 'sherpa_onnx posts to /_local_tts/speak');
+    const sPayload = JSON.parse(ttsCalls[0].opts.body);
+    eq(sPayload.provider, 'sherpa_onnx', 'sherpa_onnx payload sets provider');
+    eq(sPayload.arch, 'zipvoice', 'sherpa_onnx payload includes arch');
+    eq(sPayload.refText, 'Hello there', 'sherpa_onnx payload includes refText');
+    ok(typeof sherpaUrl === 'string' && sherpaUrl.length > 0, 'sherpa_onnx returns audio blob URL');
+
+    /* Built-in Android TTS routing */
+    Config.set('tts.provider', 'android_tts');
+    Config.set('tts.androidTtsPitch', 1.1);
+    const ac = Providers.credentials(Config.section('tts'));
+    eq(ac.id, 'android_tts', 'android_tts provider resolves');
+    ttsCalls.length = 0;
+    await Providers.speakLocal(ac, { text: 'Ready!', lang: 'en', fetch: stubTtsFetch });
+    eq(ttsCalls[0].url, '/_local_tts/speak', 'android_tts posts to /_local_tts/speak');
+    eq(JSON.parse(ttsCalls[0].opts.body).provider, 'android_tts', 'android_tts payload sets provider');
+
+    /* Local Voice-Clone HTTP direct fallback */
+    Config.set('tts.provider', 'local_clone');
+    Config.set('tts.localCloneBaseUrl', 'http://127.0.0.1:8880/v1');
+    Config.set('tts.localCloneModel', 'kokoro');
+    Config.set('tts.localCloneVoice', 'af_bella');
+    const lc = Providers.credentials(Config.section('tts'));
+    ttsCalls.length = 0;
+    await Providers.speakLocal(lc, { text: 'Testing clone server', lang: 'en', fetch: stubTtsFetch, onLoopbackOrigin: false });
+    eq(ttsCalls[0].url, 'http://127.0.0.1:8880/v1/audio/speech', 'local_clone direct fallback posts to /audio/speech');
   }
 
   console.log(failures ? '\nLOCAL_LLM: ' + failures + ' FAILURES' : '\nLOCAL_LLM: ALL PASS');

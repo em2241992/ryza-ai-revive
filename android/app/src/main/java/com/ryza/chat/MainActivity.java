@@ -32,9 +32,14 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_FILE = 9003;
     /** startActivityForResult() code for picking a local .litertlm / model file. */
     private static final int REQ_PICK_MODEL = 9004;
+    /** startActivityForResult() code for picking a local Sherpa-ONNX TTS model archive or .onnx. */
+    private static final int REQ_PICK_TTS_MODEL = 9005;
+    /** startActivityForResult() code for picking a reference .wav clip for voice cloning. */
+    private static final int REQ_PICK_TTS_REF = 9006;
 
     private AssetServer server;
     private LocalLlmBridge localLlm;
+    private LocalTtsBridge localTts;
     private WebView web;
     /** Set while a page getUserMedia(audio) request waits on the runtime prompt. */
     private PermissionRequest pendingAudioRequest;
@@ -48,7 +53,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         localLlm = new LocalLlmBridge(this, this::launchModelPicker);
-        server = new AssetServer(getAssets(), 8765, localLlm);
+        localTts = new LocalTtsBridge(this, this::launchTtsModelPicker, this::launchTtsRefPicker);
+        server = new AssetServer(getAssets(), 8765, localLlm, localTts);
         server.start();
 
         web = new WebView(this);
@@ -125,6 +131,7 @@ public class MainActivity extends Activity {
         // Alarm scheduler bridge (see RyzaAlarm for the documented JS contract).
         RyzaAlarm.attach(this, web);
         web.addJavascriptInterface(localLlm, "RyzaLocalLlm");
+        web.addJavascriptInterface(localTts, "RyzaLocalTts");
 
         web.loadUrl("http://127.0.0.1:8765/");
     }
@@ -207,6 +214,33 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void launchTtsModelPicker() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                startActivityForResult(intent, REQ_PICK_TTS_MODEL);
+            } catch (ActivityNotFoundException ignored) {}
+        });
+    }
+
+    private void launchTtsRefPicker() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("audio/*");
+            try {
+                startActivityForResult(intent, REQ_PICK_TTS_REF);
+            } catch (ActivityNotFoundException e) {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                try { startActivityForResult(fallback, REQ_PICK_TTS_REF); } catch (ActivityNotFoundException ignored) {}
+            }
+        });
+    }
+
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         if (code == REQ_PICK_MODEL) {
@@ -228,6 +262,46 @@ public class MainActivity extends Activity {
                     } catch (Exception e) {
                         if (web != null) {
                             String errJs = "window.__ryzaOnModelPicked && window.__ryzaOnModelPicked(null, " + org.json.JSONObject.quote(String.valueOf(e.getMessage())) + ")";
+                            web.post(() -> web.evaluateJavascript(errJs, null));
+                        }
+                    }
+                }).start();
+            }
+            return;
+        }
+        if (code == REQ_PICK_TTS_MODEL) {
+            final Uri uri = (result == RESULT_OK && data != null) ? data.getData() : null;
+            if (uri != null && localTts != null) {
+                new Thread(() -> {
+                    try {
+                        String dir = localTts.importModelArchiveFromUri(uri);
+                        if (web != null) {
+                            String js = "window.__ryzaOnTtsModelPicked && window.__ryzaOnTtsModelPicked(" + org.json.JSONObject.quote(dir) + ")";
+                            web.post(() -> web.evaluateJavascript(js, null));
+                        }
+                    } catch (Exception e) {
+                        if (web != null) {
+                            String errJs = "window.__ryzaOnTtsModelPicked && window.__ryzaOnTtsModelPicked(null, " + org.json.JSONObject.quote(String.valueOf(e.getMessage())) + ")";
+                            web.post(() -> web.evaluateJavascript(errJs, null));
+                        }
+                    }
+                }).start();
+            }
+            return;
+        }
+        if (code == REQ_PICK_TTS_REF) {
+            final Uri uri = (result == RESULT_OK && data != null) ? data.getData() : null;
+            if (uri != null && localTts != null) {
+                new Thread(() -> {
+                    try {
+                        String path = localTts.importRefAudioFromUri(uri);
+                        if (web != null) {
+                            String js = "window.__ryzaOnTtsRefPicked && window.__ryzaOnTtsRefPicked(" + org.json.JSONObject.quote(path) + ")";
+                            web.post(() -> web.evaluateJavascript(js, null));
+                        }
+                    } catch (Exception e) {
+                        if (web != null) {
+                            String errJs = "window.__ryzaOnTtsRefPicked && window.__ryzaOnTtsRefPicked(null, " + org.json.JSONObject.quote(String.valueOf(e.getMessage())) + ")";
                             web.post(() -> web.evaluateJavascript(errJs, null));
                         }
                     }
@@ -285,12 +359,14 @@ public class MainActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (localLlm != null) localLlm.onTrimMemory(level);
+        if (localTts != null) localTts.onLowMemory();
     }
 
     @Override
     protected void onDestroy() {
         RyzaAlarm.detach();
         if (localLlm != null) localLlm.close();
+        if (localTts != null) localTts.close();
         if (server != null) server.stopServer();
         if (web != null) web.destroy();
         super.onDestroy();

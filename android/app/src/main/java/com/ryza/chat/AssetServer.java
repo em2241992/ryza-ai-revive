@@ -28,6 +28,7 @@ public final class AssetServer extends Thread {
     private final AssetManager assets;
     private final int port;
     private final LocalLlmBridge localLlm;
+    private final LocalTtsBridge localTts;
     private volatile boolean running = true;
     private ServerSocket server;
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -59,13 +60,18 @@ public final class AssetServer extends Thread {
     }
 
     public AssetServer(AssetManager assets, int port) {
-        this(assets, port, null);
+        this(assets, port, null, null);
     }
 
     public AssetServer(AssetManager assets, int port, LocalLlmBridge localLlm) {
+        this(assets, port, localLlm, null);
+    }
+
+    public AssetServer(AssetManager assets, int port, LocalLlmBridge localLlm, LocalTtsBridge localTts) {
         this.assets = assets;
         this.port = port;
         this.localLlm = localLlm;
+        this.localTts = localTts;
         setName("asset-http");
         setDaemon(true);
     }
@@ -107,6 +113,10 @@ public final class AssetServer extends Thread {
             String rawUrl = parts[1];
             if (rawUrl.startsWith("/_local_llm")) {
                 handleLocalLlm(method, rawUrl, hs, in, out);
+                return;
+            }
+            if (rawUrl.startsWith("/_local_tts")) {
+                handleLocalTts(method, rawUrl, hs, in, out);
                 return;
             }
             if ("POST".equals(method) && rawUrl.startsWith("/_proxy")) {
@@ -196,6 +206,27 @@ public final class AssetServer extends Thread {
             return;
         }
         LocalLlmBridge.HttpReply reply = localLlm.handleHttp(method, path, body);
+        writeBytes(out, reply.status, reply.contentType, reply.body, "");
+    }
+
+    private void handleLocalTts(String method, String rawUrl, Headers hs, InputStream in, OutputStream out) throws IOException {
+        if (localTts == null) {
+            write(out, 503, "application/json", "{\"error\":{\"message\":\"LocalTtsBridge not attached\"}}");
+            return;
+        }
+        String path = rawUrl.split("\\?")[0];
+        byte[] body = new byte[0];
+        if ("POST".equals(method) && hs.contentLength > 0) {
+            int len = (int) Math.min(hs.contentLength, 16L * 1024 * 1024);
+            body = new byte[len];
+            int off = 0;
+            while (off < body.length) {
+                int n = in.read(body, off, body.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+        }
+        LocalLlmBridge.HttpReply reply = localTts.handleHttp(method, path, body);
         writeBytes(out, reply.status, reply.contentType, reply.body, "");
     }
 

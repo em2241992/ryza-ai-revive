@@ -37,6 +37,20 @@
     asmr: '静かで近い距離感。ゆっくり、やさしく、耳元で囁くような短い言葉。',
     text: 'テキストでのやり取り。簡潔にはっきりと。'
   };
+  var MODES_EN = {
+    chat: 'Casual everyday conversation. Listen closely and respond naturally.',
+    story: 'Co-op short story with light scene descriptions while moving the scene forward.',
+    immersive: 'Immersive first-person scene rich in sensory detail, unhurried and present.',
+    asmr: 'Close, gentle whisper near the ear. Soft, slow, short phrases.',
+    text: 'Text chat style: clear, concise, expressive.'
+  };
+  var DEFAULT_CHARA_EN = {
+    '明るく前向き、少しおっちょこちょいな錬金術士': 'Cheerful, optimistic, slightly clumsy young alchemist',
+    '調合、冒険、甘いもの': 'Alchemy synthesis, adventure, sweets',
+    'じっとしていること': 'Sitting still with nothing to do',
+    'クーケン島の自分の家で、君と一緒に過ごしている': 'Relaxing at her home on Kurken Island together with you',
+    '君': 'you'
+  };
 
   /* Voice direction per mode — SEPARATE from MODES on purpose: the LLM
      writes the line, but the TTS engine never sees that prompt, so without
@@ -173,15 +187,60 @@
     return !!(cred && cred.capabilities && cred.capabilities.onDevice);
   }
 
-  function persona(compact) {
+  function trCharaField(val) {
+    var s = String(val || '').trim();
+    return DEFAULT_CHARA_EN[s] || s;
+  }
+
+  function persona(compact, outLang) {
     var c = Config.section('chara'), p = Config.section('profile');
     var lines = [];
+    var nonJa = !!(outLang && outLang !== 'ja');
     /* A non-empty override replaces the built-in Ryza character block only.
        Everything after this (chara/profile fields, extra notes) is still
        appended, and the protocol/language/scene rules live in staticPrompt +
        dynamicPrompt — so a custom persona can restyle who she is without
        reaching the tag line or <state> the avatar and RPG depend on. */
     var override = (c.systemPromptOverride || '').trim();
+    if (nonJa) {
+      var callMe = trCharaField(c.callMe || '君');
+      if (override) {
+        lines.push(override);
+      } else if (compact) {
+        lines.push('You are Ryza (Reisalin Stout), a cheerful, optimistic young alchemist. Refer to yourself as "I" and call the user "' + callMe + '".');
+      } else {
+        lines.push('You are Ryza (Reisalin Stout), a bright and energetic young alchemist.');
+        lines.push('');
+        lines.push('## Character');
+        lines.push('- Speak naturally in first person ("I"), addressing the user as "' + callMe + '".');
+        lines.push('- Cheerful, optimistic, warm-hearted, and a little impulsive/clumsy.');
+        lines.push('- Loves alchemy synthesis and adventure, and never ignores someone in trouble.');
+      }
+      if (c.personality) lines.push('- Personality: ' + trCharaField(c.personality));
+      if (c.likes) lines.push('- Likes: ' + trCharaField(c.likes));
+      if (c.dislikes) lines.push('- Dislikes: ' + trCharaField(c.dislikes));
+      if (c.situation) lines.push('- Current situation: ' + trCharaField(c.situation));
+
+      var profEn = [];
+      if (p.appearance) profEn.push('Appearance: ' + p.appearance);
+      if (p.background) profEn.push('Background: ' + p.background);
+      if (p.hobby) profEn.push('Hobby: ' + p.hobby);
+      if (p.interest) profEn.push('Interests: ' + p.interest);
+      if (p.futureGoals) profEn.push('Goals: ' + p.futureGoals);
+      if (p.personality) profEn.push('Personality: ' + p.personality);
+      if (profEn.length) {
+        lines.push('');
+        lines.push('## About the User');
+        profEn.forEach(function (s) { lines.push('- ' + s); });
+      }
+      if (c.extra) {
+        lines.push('');
+        lines.push('## Extra Notes');
+        lines.push(c.extra);
+      }
+      return lines.join('\n');
+    }
+
     if (override) {
       lines.push(override);
     } else if (compact) {
@@ -288,18 +347,48 @@
      OpenAI/Claude/vLLM prefix-cache can reuse it across turns. */
   function staticPrompt(mode, style, outLang, hasRpg) {
     var compact = useCompactPrompt();
-    var L = [persona(compact)];
+    var nonJa = !!(outLang && outLang !== 'ja');
+    var L = [persona(compact, outLang)];
     L.push('');
-    L.push('## 出力言語（厳守）');
-    if (!outLang || outLang === 'ja') {
-      L.push('日本語で話すこと。');
-    } else if (compact) {
-      L.push('本文は必ず「' + langName(outLang) + '」。先頭タグと<state>は英語キー。');
-    } else {
-      L.push('セリフ本文は必ず「' + langName(outLang) + '」で書くこと（ライザらしい元気な口調を' + langName(outLang) + 'でも維持）。');
-      L.push('地名や人名は' + langName(outLang) + '表記を基本に、必要なら日本語を併記してよい。');
-      L.push('先頭のタグ行と <state> は英キーのまま。');
+    if (nonJa) {
+      var targetLabel = langName(outLang);
+      L.push('## Output Language (STRICT)');
+      L.push('CRITICAL RULE: Write ALL spoken dialogue ONLY in ' + targetLabel + '. Do NOT write Japanese sentences or romaji.');
+      L.push('Keep Ryza\'s cheerful, energetic tone in natural ' + targetLabel + '. Keep the bracket status line and <state> JSON keys in English.');
+      L.push('');
+      L.push('## Conversation Mode');
+      L.push(MODES_EN[mode] || MODES_EN.chat);
+      if (style === 'text') {
+        L.push(compact ? 'Text chat mode; keep a natural length.' : 'Text-only reply; feel free to be expressive.');
+      } else {
+        L.push('Spoken aloud by TTS: keep it concise and conversational.');
+      }
+      if (mode === 'asmr') L.push('Keep sentences short, soft, and whispered slowly.');
+      L.push('');
+      L.push('## Output Format (STRICT)');
+      L.push('Start every reply with the status bracket tag on line 1 (only update fields that changed), then your spoken line below it.');
+      L.push('emotion: ' + EMOTIONS.join(' '));
+      L.push('attitude: ' + ATTITUDES.join(' '));
+      L.push(compact
+        ? 'undress: on/off. stage: destination id or sleep.'
+        : 'undress: on/off (must match dialogue; never switch unless agreed). stage: location id from the scene list, or sleep to rest.');
+      if (llmDrivesClock()) {
+        L.push('tod: mor|aft|eve|ngt or +N hours to advance time.');
+      }
+      if (hasRpg) {
+        if (compact) {
+          L.push('Only when inventory/money/exp/quest changes, append: <state>{"stamina_delta":-2,"exp_delta":10,"money_delta":50,"inventory_added":[{"id":"emeralia","count":1}],"quest":{"step_add":1}}</state>');
+        } else {
+          L.push('Only when bags/money/exp/quest/memory change, append trailing <state>:');
+          L.push('<state>{"stamina_delta":-2,"exp_delta":10,"money_delta":50,"inventory_added":[{"id":"emeralia","count":1}],"quest":{"step_add":1}}</state>');
+          L.push('keys: stamina_delta exp_delta money_delta inventory_added|removed ryza_inventory_* memory_add quest{step_add,complete}. Use stage: sleep to rest.');
+        }
+      }
+      return L.join('\n');
     }
+
+    L.push('## 出力言語（厳守）');
+    L.push('日本語で話すこと。');
     L.push('');
     L.push('## 今回の会話モード');
     L.push(MODES[mode] || MODES.chat);
@@ -333,21 +422,35 @@
     return L.join('\n');
   }
 
-  function dynamicPrompt(rpgContext, nsfwSection, sceneSection) {
+  function dynamicPrompt(rpgContext, nsfwSection, sceneSection, outLang) {
     var L = [];
     if (sceneSection) L.push(sceneSection);
     if (rpgContext) L.push(rpgContext);
     if (nsfwSection) L.push(nsfwSection);
-    L.push('次の行をコピーし、このターン変わった欄だけ直す：');
-    L.push(screenTagLine());
-    L.push('セリフ');
+    if (outLang && outLang !== 'ja') {
+      var targetLabel = langName(outLang);
+      L.push('Copy the status line below (only edit fields that changed this turn), then write your spoken reply ONLY in ' + targetLabel + ':');
+      L.push(screenTagLine());
+      L.push('<reply in ' + targetLabel + '>');
+    } else {
+      L.push('次の行をコピーし、このターン変わった欄だけ直す：');
+      L.push(screenTagLine());
+      L.push('セリフ');
+    }
     return L.filter(Boolean).join('\n\n');
   }
 
   /* Live user turn only — not stored in App.history. Long chats bury the
      same line at the end of system; putting it next to the latest user
      text keeps emotion / undress / stage from decaying together. */
-  function withTurnCue(userText) {
+  function withTurnCue(userText, outLang) {
+    if (outLang && outLang !== 'ja') {
+      var targetLabel = langName(outLang);
+      return String(userText || '') +
+        '\n\nCopy the status line below (only edit changed fields), then reply ONLY in ' +
+        targetLabel + ' (no Japanese):\n' +
+        screenTagLine() + '\n<reply in ' + targetLabel + '>';
+    }
     return String(userText || '') +
       '\n\n次の行をコピーし、このターン変わった欄だけ直す：\n' +
       screenTagLine() + '\nセリフ';
@@ -363,7 +466,7 @@
 
   function buildSystemPrompt(mode, style, rpgContext, outLang, nsfwSection, sceneSection, memorySection) {
     return [staticPrompt(mode, style, outLang, !!rpgContext), memorySection || '',
-            dynamicPrompt(rpgContext, nsfwSection, sceneSection)]
+            dynamicPrompt(rpgContext, nsfwSection, sceneSection, outLang)]
       .filter(Boolean).join('\n\n');
   }
 
@@ -1682,7 +1785,7 @@
       function pack(h) {
         return [{ role: 'system', content: system }]
           .concat(h)
-          .concat([{ role: 'user', content: withTurnCue(userText) }]);
+          .concat([{ role: 'user', content: withTurnCue(userText, outLang) }]);
       }
       var used = estMessages(pack(hist));
       while (hist.length > 2 && used > budget) {
@@ -2214,7 +2317,16 @@
          previous endpoint (AUDIT 6.9). */
       var cred = Providers.credentials(tts);
       if (cred.capabilities.local) {
-        return Providers.speakLocal(cred, { text: text, fetch: localFetch });
+        var ttsLang = lang || (window.Langs ? Langs.tts() : 'ja');
+        return Providers.speakLocal(cred, {
+          text: text,
+          lang: ttsLang,
+          mode: mode,
+          emotion: emotion,
+          fetch: localFetch,
+          onLoopbackOrigin: _loopbackOrigin(),
+          fetchRefDataUrl: Api._fetchAsDataUrl
+        });
       }
       if (cred.id === 'qwen') return Api._qwenSpeak(text, lang, mode);
       if (cred.id === 'fish') return Api._fishSpeak(text, lang, mode, emotion);
@@ -2481,6 +2593,23 @@
         if (!vid) throw new Error(apiErrorMessage(j, 200, '') || '未返回 voice_id');
         return vid;
       });
+    },
+
+    probeLocalTts: function () {
+      if (!_loopbackOrigin()) return Promise.resolve({ sherpaSdkPresent: false, androidTtsReady: false, models: [] });
+      return requestGet('/_local_tts/status', '', 4000).catch(function () {
+        return { sherpaSdkPresent: false, androidTtsReady: false, models: [] };
+      });
+    },
+
+    scanLocalTtsModels: function () {
+      if (!_loopbackOrigin()) return Promise.resolve([]);
+      return requestGet('/_local_tts/models', '', 4000).catch(function () { return []; });
+    },
+
+    unloadLocalTts: function () {
+      if (!_loopbackOrigin()) return Promise.resolve({ ok: true });
+      return request('/_local_tts/unload', {}, '', 3000).catch(function () { return { ok: false }; });
     },
 
     _b64ToUrl: function (b64, mime) {

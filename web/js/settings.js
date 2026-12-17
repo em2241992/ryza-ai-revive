@@ -163,6 +163,40 @@
       Config.set('llm.localModels', cur.slice(0, 20));
     },
 
+    _pickTtsModelArchive: function (T) {
+      if (typeof window !== 'undefined' && window.RyzaLocalTts &&
+          typeof window.RyzaLocalTts.pickModelArchive === 'function') {
+        window.__ryzaOnTtsModelPicked = function (dirPath, err) {
+          if (err) { App.toast(err, true); return; }
+          if (!dirPath) return;
+          Config.set('tts.provider', 'sherpa_onnx');
+          Config.set('tts.sherpaModelDir', dirPath);
+          if (Config.section('tts').mode === 'off') Config.set('tts.mode', 'clone');
+          App.toast(T('settings.local.uploadOk'));
+          Settings.buildSettings();
+        };
+        window.RyzaLocalTts.pickModelArchive();
+        return;
+      }
+      App.toast(T('settings.sherpa.statusMissing'), true);
+    },
+
+    _pickTtsRefAudio: function (fieldPath, T) {
+      if (typeof window !== 'undefined' && window.RyzaLocalTts &&
+          typeof window.RyzaLocalTts.pickReferenceAudio === 'function') {
+        window.__ryzaOnTtsRefPicked = function (filePath, err) {
+          if (err) { App.toast(err, true); return; }
+          if (!filePath) return;
+          Config.set(fieldPath, filePath);
+          App.toast(I18n.t('toast.saved'));
+          Settings.buildSettings();
+        };
+        window.RyzaLocalTts.pickReferenceAudio();
+        return;
+      }
+      App.toast(T('settings.sherpa.statusMissing'), true);
+    },
+
     _pickLocalModelFile: function (T, progEl) {
       if (window.Api && typeof Api.syncNativePrefs === 'function') Api.syncNativePrefs();
       var llm = Config.section('llm') || {};
@@ -625,6 +659,13 @@
             Settings.buildSettings();
           });
 
+        var aiLangOpts = Langs.ALL.map(function (o) { return { v: o.v, t: T(o.k) }; });
+        App._select(aiBody, T('settings.lang.llm'), llm.lang || 'auto', aiLangOpts,
+          function (v) {
+            Config.set('llm.lang', v);
+            Settings.buildSettings();
+          });
+
         if (prov === 'litertlm') {
           var lGrid = makeGrid(aiBody, 2);
           App._select(lGrid, T('settings.litert.mode'), llm.litertMode || 'auto', [
@@ -971,6 +1012,160 @@
             { v: 'preset', t: T('settings.ttsMode.preset') },
             { v: 'off', t: T('settings.ttsMode.off') }
           ], function (v) { Config.set('tts.mode', v); Settings.buildSettings(); });
+        } else if (ttsProv === 'sherpa_onnx') {
+          var sStat = document.createElement('div');
+          sStat.className = 'hint';
+          sStat.textContent = (window.RyzaLocalTts && window.RyzaLocalTts.isAvailable && window.RyzaLocalTts.isAvailable('sherpa_onnx'))
+            ? T('settings.sherpa.statusOk')
+            : T('settings.sherpa.statusMissing');
+          vBody.appendChild(sStat);
+
+          App._field(vBody, T('settings.sherpa.modelDir'), tts.sherpaModelDir,
+            function (v) { Config.set('tts.sherpaModelDir', v.trim()); },
+            { hint: T('settings.sherpa.modelDir.hint') });
+
+          var sAct = document.createElement('div');
+          sAct.className = 'btn-row compact';
+          var bScan = document.createElement('button');
+          bScan.type = 'button'; bScan.className = 'btn';
+          bScan.textContent = T('settings.sherpa.scan');
+          var sChips = document.createElement('div');
+          sChips.className = 'chips hidden';
+          var renderSherpaFound = function (list) {
+            sChips.innerHTML = '';
+            if (!list || !list.length) {
+              sChips.classList.add('hidden');
+              App.toast(T('settings.sherpa.noneFound'), true);
+              return;
+            }
+            sChips.classList.remove('hidden');
+            list.forEach(function (item) {
+              var ch = document.createElement('button');
+              ch.type = 'button';
+              ch.className = 'chip' + (tts.sherpaModelDir === item.path ? ' on' : '');
+              ch.textContent = (item.name || item.path) + (item.arch ? (' [' + item.arch + ']') : '');
+              ch.onclick = function () {
+                Config.set('tts.sherpaModelDir', item.path);
+                if (item.arch) Config.set('tts.sherpaArch', item.arch);
+                if (Config.section('tts').mode === 'off') Config.set('tts.mode', 'clone');
+                Settings.buildSettings();
+              };
+              sChips.appendChild(ch);
+            });
+          };
+          bScan.onclick = function () {
+            if (window.Api && Api.scanLocalTtsModels) {
+              Api.scanLocalTtsModels().then(renderSherpaFound);
+            } else if (window.RyzaLocalTts && RyzaLocalTts.scanModels) {
+              try { renderSherpaFound(JSON.parse(RyzaLocalTts.scanModels() || '[]')); } catch (e) {}
+            }
+          };
+          var bImp = document.createElement('button');
+          bImp.type = 'button'; bImp.className = 'btn';
+          bImp.textContent = T('settings.sherpa.import');
+          bImp.onclick = function () { Settings._pickTtsModelArchive(T); };
+          var bUnl = document.createElement('button');
+          bUnl.type = 'button'; bUnl.className = 'btn';
+          bUnl.textContent = T('settings.sherpa.unload');
+          bUnl.onclick = function () {
+            if (window.Api && Api.unloadLocalTts) Api.unloadLocalTts().then(function () { App.toast('OK'); });
+          };
+          sAct.appendChild(bScan);
+          sAct.appendChild(bImp);
+          sAct.appendChild(bUnl);
+          vBody.appendChild(sAct);
+          vBody.appendChild(sChips);
+
+          var archVal = tts.sherpaArch || 'auto';
+          App._select(vBody, T('settings.sherpa.arch'), archVal, [
+            { v: 'auto', t: T('settings.sherpa.arch.auto') },
+            { v: 'zipvoice', t: 'ZipVoice (Zero-shot Voice Clone)' },
+            { v: 'pocket', t: 'Pocket-TTS (Zero-shot Voice Clone)' },
+            { v: 'kokoro', t: 'Kokoro-82M' },
+            { v: 'vits', t: 'VITS / Piper' },
+            { v: 'matcha', t: 'Matcha-TTS' },
+            { v: 'kitten', t: 'KittenTTS' },
+            { v: 'supertonic', t: 'Supertonic' }
+          ], function (v) { Config.set('tts.sherpaArch', v); Settings.buildSettings(); });
+
+          if (archVal === 'auto' || archVal === 'zipvoice' || archVal === 'pocket') {
+            App._field(vBody, T('settings.sherpa.refAudio'), tts.sherpaRefAudio,
+              function (v) { Config.set('tts.sherpaRefAudio', v.trim()); });
+            var refRow = document.createElement('div');
+            refRow.className = 'btn-row compact';
+            var bPickRef = document.createElement('button');
+            bPickRef.type = 'button'; bPickRef.className = 'btn';
+            bPickRef.textContent = T('settings.sherpa.pickRef');
+            bPickRef.onclick = function () { Settings._pickTtsRefAudio('tts.sherpaRefAudio', T); };
+            refRow.appendChild(bPickRef);
+            vBody.appendChild(refRow);
+            App._field(vBody, T('settings.sherpa.refText'), tts.sherpaRefText,
+              function (v) { Config.set('tts.sherpaRefText', v); },
+              { hint: T('settings.sherpa.refText.hint') });
+          }
+
+          var sGrid = makeGrid(vBody, 3);
+          App._field(sGrid, T('settings.sherpa.sid'), tts.sherpaSid != null ? tts.sherpaSid : 0,
+            function (v) { Config.set('tts.sherpaSid', Math.max(0, parseInt(v, 10) || 0)); });
+          App._field(sGrid, T('settings.sherpa.speed'), tts.sherpaSpeed != null ? tts.sherpaSpeed : 1.0,
+            function (v) { Config.set('tts.sherpaSpeed', Math.max(0.5, Math.min(2.0, parseFloat(v) || 1.0))); });
+          App._field(sGrid, T('settings.sherpa.steps'), tts.sherpaSteps != null ? tts.sherpaSteps : 5,
+            function (v) { Config.set('tts.sherpaSteps', Math.max(1, Math.min(32, parseInt(v, 10) || 5))); });
+
+          App._select(vBody, T('settings.ttsMode'), tts.mode === 'off' ? 'off' : 'clone', [
+            { v: 'clone', t: T('settings.ttsMode.clone') },
+            { v: 'off', t: T('settings.ttsMode.off') }
+          ], function (v) { Config.set('tts.mode', v); Settings.buildSettings(); });
+        } else if (ttsProv === 'android_tts') {
+          var aHint = document.createElement('div');
+          aHint.className = 'hint';
+          aHint.textContent = T('settings.androidTts.hint');
+          vBody.appendChild(aHint);
+          App._field(vBody, T('settings.androidTts.voice'), tts.androidTtsVoice,
+            function (v) { Config.set('tts.androidTtsVoice', v.trim()); });
+          var aTtsGrid = makeGrid(vBody, 2);
+          App._field(aTtsGrid, T('settings.androidTts.speed'), tts.androidTtsSpeed != null ? tts.androidTtsSpeed : 1.0,
+            function (v) { Config.set('tts.androidTtsSpeed', Math.max(0.4, Math.min(2.5, parseFloat(v) || 1.0))); });
+          App._field(aTtsGrid, T('settings.androidTts.pitch'), tts.androidTtsPitch != null ? tts.androidTtsPitch : 1.05,
+            function (v) { Config.set('tts.androidTtsPitch', Math.max(0.5, Math.min(2.0, parseFloat(v) || 1.05))); });
+          App._select(vBody, T('settings.ttsMode'), tts.mode === 'off' ? 'off' : 'preset', [
+            { v: 'preset', t: T('settings.ttsMode.preset') },
+            { v: 'off', t: T('settings.ttsMode.off') }
+          ], function (v) { Config.set('tts.mode', v); Settings.buildSettings(); });
+        } else if (ttsProv === 'local_clone') {
+          App._field(vBody, T('settings.baseUrl'), tts.localCloneBaseUrl,
+            function (v) { Config.set('tts.localCloneBaseUrl', v.trim()); },
+            { hint: T('settings.localClone.baseHint') });
+          App._select(vBody, T('settings.localClone.format'), tts.localCloneFormat || 'openai', [
+            { v: 'openai', t: T('settings.localClone.format.openai') },
+            { v: 'f5_cosy', t: T('settings.localClone.format.f5_cosy') },
+            { v: 'chat_audio', t: T('settings.localClone.format.chat_audio') }
+          ], function (v) { Config.set('tts.localCloneFormat', v); Settings.buildSettings(); });
+          var lcGrid = makeGrid(vBody, 2);
+          App._field(lcGrid, T('settings.model'), tts.localCloneModel,
+            function (v) { Config.set('tts.localCloneModel', v.trim()); });
+          App._field(lcGrid, T('settings.localClone.voice'), tts.localCloneVoice,
+            function (v) { Config.set('tts.localCloneVoice', v.trim()); });
+          App._field(vBody, T('settings.sherpa.refAudio'), tts.localCloneRefAudio,
+            function (v) { Config.set('tts.localCloneRefAudio', v.trim()); });
+          if (window.RyzaLocalTts && RyzaLocalTts.pickReferenceAudio) {
+            var lcRefRow = document.createElement('div');
+            lcRefRow.className = 'btn-row compact';
+            var bLcRef = document.createElement('button');
+            bLcRef.type = 'button'; bLcRef.className = 'btn';
+            bLcRef.textContent = T('settings.sherpa.pickRef');
+            bLcRef.onclick = function () { Settings._pickTtsRefAudio('tts.localCloneRefAudio', T); };
+            lcRefRow.appendChild(bLcRef);
+            vBody.appendChild(lcRefRow);
+          }
+          App._field(vBody, T('settings.sherpa.refText'), tts.localCloneRefText,
+            function (v) { Config.set('tts.localCloneRefText', v); });
+          App._field(vBody, T('settings.apiKey'), tts.localCloneApiKey,
+            function (v) { Config.set('tts.localCloneApiKey', v); }, { password: true });
+          App._select(vBody, T('settings.ttsMode'), tts.mode === 'off' ? 'off' : 'clone', [
+            { v: 'clone', t: T('settings.ttsMode.clone') },
+            { v: 'off', t: T('settings.ttsMode.off') }
+          ], function (v) { Config.set('tts.mode', v); Settings.buildSettings(); });
         } else if (Providers.isLocal(ttsProv)) {
           var lrow = Providers.get(ttsProv);
           App._field(vBody, T('settings.baseUrl'),
@@ -1310,9 +1505,11 @@
     _testLlm: function () {
       if (!Config.llmReady()) { App.toast(I18n.t('toast.needKey'), true); return; }
       App.toast('测试中…');
+      var outLg = (window.Api && Api.replyLang) ? Api.replyLang() : 'ja';
+      var probeMsg = outLg === 'ja' ? '短く一言、あいさつして。' : 'Say a short, cheerful hello in one sentence.';
       /* stand-alone: testing the endpoint must not supersede (and so silently
          discard) a reply the player is waiting for. */
-      Api.chat([], '短く一言、あいさつして。', { mode: 'chat', style: 'text', standalone: true })
+      Api.chat([], probeMsg, { mode: 'chat', style: 'text', standalone: true })
         .then(function (r) { App.toast('OK：' + r.text); })
         .catch(function (e) { App.toast('失败：' + e.message, true); });
     },
@@ -1329,9 +1526,11 @@
         App.toast(I18n.t('toast.needModel'), true); return;
       }
       App.toast('合成中…');
+      var ttsLg = (window.Langs ? Langs.tts() : 'ja');
+      var sampleLine = ttsLg === 'ja' ? 'やあ、聞こえてる？' : 'Hey there! Ready for some alchemy?';
       /* no explicit mode → Api.speak uses the live talk mode, so this
          doubles as a preview of the per-mode voice direction. */
-      Api.speak('やあ、聞こえてる？').then(function (url) {
+      Api.speak(sampleLine).then(function (url) {
         if (!url) { App.toast('语音已关闭'); return; }
         App.playUrl(url);
         App.toast('OK');
